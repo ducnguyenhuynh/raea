@@ -1,0 +1,21 @@
+name: hang
+on: push
+jobs:
+  mac:
+    strategy: { fail-fast: false, matrix: { n: [1, 2, 3, 4] } }
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with: { bun-version: 1.4.2 }
+      - run: brew install ffmpeg && ffmpeg -version | head -1 && sysctl -n hw.ncpu
+      - run: bun install --frozen-lockfile
+      - name: ffmpeg alone
+        run: python3 tools-try.py 150 4
+      - name: the tests
+        env: { RAEA_VIDEO_DEVICE: "", CHROME_FLAGS: --enable-unsafe-webgpu --ignore-gpu-blocklist }
+        run: |
+          python3 watch.py &
+          for i in 1 2 3 4; do bun test --parallel=2 --timeout 150000 tests/unit/player.test.mjs tests/unit/picture-and-sound.test.mjs 2>&1 | grep -E "\(fail\)|hook timed| pass$| fail$|Ran " || true; done
+          kill %1
