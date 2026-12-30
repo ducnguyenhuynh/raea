@@ -8,6 +8,7 @@ import { createServer, type IncomingMessage, request, type ServerResponse } from
 import { extname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
+import { assistant } from "./assistant/routes.ts";
 import { meshy } from "./meshy/routes.ts";
 import { opened } from "./raea.ts";
 
@@ -16,13 +17,15 @@ export type Plugin = {
   at: string;
   /** its line in raea's menu, and an icon drawn as one path in a 24 by 24 square */
   menu: { name: string; icon: string };
+  /** its page stands beside raea's, whichever that is, rather than in its place, and a round button over it opens it */
+  beside?: boolean;
   answer: (req: IncomingMessage, res: ServerResponse, url: URL) => Promise<void>;
   /** goes on with what it was doing when it last stopped */
   start?: () => void;
-  /** how many things wait for a person there, shown beside its line in the menu */
+  /** how many things wait for a person there, shown on what opens it */
   waits?: () => number;
 };
-const PLUGINS: Plugin[] = [meshy],
+const PLUGINS: Plugin[] = [assistant, meshy],
   TYPES: Record<string, string> = {
     ".html": "text/html;charset=utf-8",
     ".js": "text/javascript;charset=utf-8",
@@ -108,13 +111,16 @@ export function serve(port: number) {
       if (url.pathname === "/~plugins/menu.js")
         return sendFile(res, fileURLToPath(new URL("menu.js", import.meta.url)));
       if (url.pathname === "/~plugins/list")
-        return void res
-          .writeHead(200, { "content-type": "application/json" })
-          .end(
-            JSON.stringify(
-              PLUGINS.map(({ at, menu, waits }) => ({ at, ...menu, waits: waits?.() ?? 0 })),
-            ),
-          );
+        return void res.writeHead(200, { "content-type": "application/json" }).end(
+          JSON.stringify(
+            PLUGINS.map(({ at, menu, beside, waits }) => ({
+              at,
+              ...menu,
+              beside,
+              waits: waits?.() ?? 0,
+            })),
+          ),
+        );
       pass(req, res, url);
     } catch (e) {
       console.error(e);
@@ -143,17 +149,19 @@ if (process.argv[1] && import.meta.url === new URL(`file://${resolve(process.arg
   if (root && open && is.root !== root)
     throw new Error(`raea is open on ${is.root}: close it first, or leave the folder out`);
   await serve(Number(values.port));
+  let raea: ReturnType<typeof spawn> | undefined;
   if (root && !open) {
     // a key to somebody's credits is none of raea's agents' business
-    const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^MESHY_/.test(k))),
-      raea = spawn("raea", ["serve", root], { stdio: "inherit", env });
+    const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^MESHY_/.test(k)));
+    raea = spawn("raea", ["serve", root], { stdio: "inherit", env });
     raea.on("error", (e) => console.error(`raea didn't start: ${e.message}`));
-    for (const s of ["SIGINT", "SIGTERM"] as const)
-      process.on(s, () => {
-        raea.kill(s);
-        process.exit(0);
-      });
   }
+  // an exit of its own, so that what the plugins started goes with it
+  for (const s of ["SIGINT", "SIGTERM", "SIGHUP"] as const)
+    process.on(s, () => {
+      raea?.kill(s);
+      process.exit(0);
+    });
   for (const p of PLUGINS) p.start?.();
   console.log(`raea with its plugins: http://localhost:${values.port}/`);
 }

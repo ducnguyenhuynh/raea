@@ -10,9 +10,10 @@ import {
   writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { basename, delimiter, dirname, join } from "node:path";
 
-const HOME = process.env.RAEA_HOME ?? join(homedir(), ".raea"),
+/** What raea keeps for itself on this computer. */
+export const HOME = process.env.RAEA_HOME ?? join(homedir(), ".raea"),
   SEEN = join(
     process.env.XDG_DATA_HOME ?? join(homedir(), ".local", "share"),
     "raea-plugins",
@@ -29,6 +30,21 @@ const read = (file: string): any => {
 export const opened = (): { url: string; root: string } | undefined =>
   read(join(HOME, "open.json"));
 
+/** Where the programs raea is made of are: itself, its Bun, and FFmpeg. */
+export function programs(): string[] {
+  const at = (name: string) =>
+      (process.env.PATH ?? "")
+        .split(delimiter)
+        .map((d) => join(d, name))
+        .find((f) => existsSync(f)),
+    own = at("raea"),
+    others = ["bun", "ffmpeg"].map(at).filter((f) => f !== undefined);
+  return [
+    HOME,
+    ...(own ? [dirname(dirname(realpathSync(own)))] : []),
+    ...others.map((f) => dirname(realpathSync(f))),
+  ];
+}
 const folders = (d: string) =>
   existsSync(d)
     ? readdirSync(d, { withFileTypes: true })
@@ -57,6 +73,12 @@ export function workspaces(): Workspace[] {
   }
   return all.map((root) => ({ root, name: basename(root), spaces: spaces(root) }));
 }
+/** The workspace that's looked at in raea: the one it's open on, or of several there the one with this space. */
+export function workspaceWith(space?: string): string | undefined {
+  const now = opened()?.root,
+    here = workspaces().filter((w) => w.root === now || dirname(w.root) === now);
+  return (here.find((w) => space && w.spaces.includes(space)) ?? here[0])?.root ?? now;
+}
 /** The folder of a space that's really one of those, and really where it says. */
 export function spaceAt(root: string, space: string): string | undefined {
   if (!workspaces().some((w) => w.root === root && w.spaces.includes(space))) return;
@@ -79,6 +101,13 @@ async function ask(path: string, body?: object): Promise<any> {
     is: any = await r.json();
   if (!r.ok || is?.error) throw new Error(is?.error ?? `raea answered ${r.status}`);
   return is;
+}
+/** What raea's page calls a space and a project in it, whose folders are called otherwise. */
+export async function titles(space: string, project?: string) {
+  const { spaces = [] } = await ask(""),
+    s = spaces.find((s: any) => s.name === space),
+    p = s?.projects?.find((p: any) => p.name === project);
+  return { space: s && `${s.title || s.name}`, project: p && `${p.title || p.name}` };
 }
 export type Question = {
   project: string;

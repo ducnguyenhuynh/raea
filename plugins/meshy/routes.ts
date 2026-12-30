@@ -4,6 +4,7 @@ import { existsSync, readFileSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { answering, asked, body } from "../http.ts";
 import { workspaces } from "../raea.ts";
 import { type Plugin, sendFile } from "../serve.ts";
 import { key, login, logout, Refused, signed } from "./auth.ts";
@@ -17,16 +18,6 @@ const PAGE = fileURLToPath(new URL("./page/", import.meta.url)),
   PARTS =
     /^(build\/three\.(module|core)\.js|examples\/jsm\/(controls|loaders|utils|environments)\/\w+\.js)$/;
 
-async function body(req: IncomingMessage, most: number): Promise<Buffer> {
-  const parts: Buffer[] = [];
-  let size = 0;
-  for await (const d of req) {
-    size += d.length;
-    if (size > most) throw new Refused("gửi lên quá lớn");
-    parts.push(d);
-  }
-  return Buffer.concat(parts);
-}
 const shown = (c: characters.Character) => ({
   ...c,
   // what was sent to Meshy is nobody's to look at here
@@ -73,12 +64,7 @@ async function api(req: IncomingMessage, url: URL, [id, does]: string[]): Promis
     return what();
   }
   if (req.method !== "POST") throw new Refused("không có gì ở địa chỉ này");
-  let given: any;
-  try {
-    given = JSON.parse((await body(req, 100_000)).toString() || "{}");
-  } catch (e) {
-    throw e instanceof Refused ? e : new Refused("yêu cầu không đọc được");
-  }
+  const given = await asked(req);
   if (id === "login") {
     if (!signing) {
       signing = true;
@@ -131,18 +117,8 @@ export const meshy: Plugin = {
   waits: () => wants.wanted().filter((w) => !w.yes).length,
   async answer(req: IncomingMessage, res: ServerResponse, url: URL) {
     const [, , part, ...rest] = url.pathname.split("/").map(decodeURIComponent),
-      none = () => void res.writeHead(404).end(),
-      json = (is: unknown, status = 200) =>
-        void res
-          .writeHead(status, { "content-type": "application/json", "cache-control": "no-store" })
-          .end(JSON.stringify(is));
-    if (part === "api")
-      try {
-        return json(await api(req, url, rest));
-      } catch (e: any) {
-        if (!(e instanceof Refused)) console.error(e);
-        return json({ error: e.message }, 400);
-      }
+      none = () => void res.writeHead(404).end();
+    if (part === "api") return answering(res, () => api(req, url, rest));
     if (req.method !== "GET") return none();
     if (part === "") {
       const once = randomBytes(16).toString("base64");

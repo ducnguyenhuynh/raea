@@ -9,7 +9,9 @@ import type { AddressInfo } from "node:net";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { parseEnv } from "node:util";
+import { Refused } from "../http.ts";
 
+export { Refused };
 export const SERVER = process.env.MESHY_MCP_URL ?? "https://mcp.meshy.ai/mcp";
 /** Not in ~/.raea: raea's agents may read what's there, and this can spend somebody's credits. */
 const KEPT = join(
@@ -19,8 +21,6 @@ const KEPT = join(
   ),
   LONGEST = 10 * 60_000;
 
-/** What went wrong, in words for whoever's at the page: in their language, and with nothing of how it's built. */
-export class Refused extends Error {}
 export const SIGN_IN = "chưa kết nối Meshy: bấm Kết nối Meshy ở góc trên";
 
 type Session = {
