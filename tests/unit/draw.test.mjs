@@ -9,6 +9,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { length, moved, outside } from "../../sdk/draw.ts";
 import { hasToBe, unlike } from "../../sdk/edit/so.ts";
+import { ffmpegNow } from "../../sdk/ffmpeg.ts";
 import { slow } from "../../sdk/slow.ts";
 
 const sdk = fileURLToPath(new URL("../../sdk/", import.meta.url)),
@@ -142,6 +143,52 @@ export default film({ width: 1080, height: 1080, fps: 30, frames: 150, view: Vie
     <div style={{ ...at(100, 300), "line-height": 0.9 }}>One line<br />over another</div>${late("at(100, 600)", "Second")}
     <div style={{ ...at(100, 600), opacity: f() > 60 ? 0 : 1 }}>First</div>`;
   assert.match(words("e.tsx", fine), /0 broken, 0 to look at/);
+});
+
+test("several shapes that change size as they go are drawn at each size", () => {
+  writeFileSync(
+    join(dir, "grow.tsx"),
+    `import { film, useFrame, For } from "raea";
+import * as THREE from "three/webgpu";
+const one = new THREE.MeshBasicMaterial({ color: "white" });
+const Bar = (p) => { const f = useFrame(); return <mesh material={one} position={[p.i * 2 - 2, 0, 0]}><boxGeometry args={[1, 1 + f() * p.i, 1]} /></mesh>; };
+export default film({ width: 320, height: 180, fps: 30, frames: 5, view: () => <><perspectiveCamera args={[40]} position={[0, 0, 12]} /><For each={[0, 1, 2]}>{(i) => <Bar i={i} />}</For></> });`,
+  );
+  // how much is white in a film's own frame, drawn after those before it, and in one drawn by itself
+  const white = (file, ...how) =>
+    ffmpegNow([
+      "-i",
+      join(dir, file),
+      ...how,
+      ..."-frames:v 1 -pix_fmt gray -f rawvideo -".split(" "),
+    ]).filter((v) => v > 128).length;
+  assert.equal(raea("render", "grow.tsx", "grow.mp4").code, 0);
+  for (const f of [0, 1, 2, 4]) {
+    raea("render", "grow.tsx", "one.png", "--at", `f${f}`);
+    const [a, b] = [white("grow.mp4", "-vf", `select=eq(n\\,${f})`), white("one.png")];
+    assert.ok(b > 100 && Math.abs(a - b) < b * 0.04, `frame ${f}: ${a} beside ${b}`);
+  }
+});
+
+test("words in a drawing are where it has them, over what's before them and under what's after", () => {
+  const svg = (inner) =>
+    scene(
+      "label.tsx",
+      `<svg viewBox="0 0 40 30" width="80" height="60" style={{ position: "absolute", left: 0, top: 0 }}><rect width="40" height="30" fill="#fff" />${inner}</svg>`,
+    );
+  // a solid letter, its foot on a line at 20 of 30, its middle at 20 of 40, and a green bar drawn after it
+  svg(
+    `<g transform="translate(20 20)"><text text-anchor="middle" font-size="20" font-weight="700" fill="#f00">I</text></g><rect y="15" width="40" height="2" fill="#0f0" />`,
+  );
+  ok("render", "label.tsx", "label.png", "--at", "f0");
+  like(dot("label.png", 40, 26), [255, 0, 0]);
+  like(dot("label.png", 40, 32), [0, 255, 0]);
+  like(dot("label.png", 40, 38), [255, 0, 0]);
+  like(dot("label.png", 40, 43), [255, 255, 255]);
+  svg(
+    `<defs><mask id="m"><text>I</text></mask></defs><rect width="9" height="9" mask="url(#m)" />`,
+  );
+  assert.match(raea("check", "label.tsx").said, /words can't be in a drawing's <mask>/);
 });
 
 test("a slow film says what all of it will take, once it's worth knowing", () => {

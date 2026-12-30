@@ -69,6 +69,7 @@ before(async () => {
         ),
         file,
       ]);
+      put(`${name}.words.json`, "[]"); // nobody speaks in it, and to listen for it takes longer than all the rest
       noise.set(name, await sound(file, ["-af", "aresample=async=1:first_pts=0"]));
       const [a, b = 1] = rate.split("/").map(Number);
       shown.set(name, (t) => {

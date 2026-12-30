@@ -3,6 +3,7 @@
 import { type Node, Renderer } from "@takumi-rs/core";
 import { readFileSync } from "node:fs";
 import { type Box, length, type Moved, moved, outside } from "./draw";
+import { ASIDE, type Label, labels, set } from "./labels";
 import { type El, world } from "./scene";
 
 const painter = new Renderer(),
@@ -39,19 +40,34 @@ function node(el: El, images: Set<string>, reach: { by: number }): Node {
   );
   reach.by = Math.max(reach.by, Math.max(...far) + (parseFloat(style?.fontSize) || 0) * 0.3);
   if (el.el === "svg") {
-    const src = `svg:${written(el)}`,
-      [, , w, h] = `${el.props.viewBox ?? ""}`.split(/[\s,]+/).map(Number),
-      size = (n: any) => (n === undefined || /[^\d.]/.test(`${n}`) ? n : +n);
-    images.add(src);
-    return {
-      type: "image",
-      src,
-      style: {
+    const [, , w, h] = `${el.props.viewBox ?? ""}`.split(/[\s,]+/).map(Number),
+      size = (n: any) => (n === undefined || /[^\d.]/.test(`${n}`) ? n : +n),
+      as = {
         display: "block",
         width: size(el.props.width) ?? (w || "100%"),
         height: size(el.props.height) ?? (h || "100%"),
         ...style,
       },
+      words = labels(el);
+    const drawn = (only?: number): Node[] => {
+      layer = words && { over: words.over, only: only!, drew: 0 };
+      const src = `svg:${written(el)}`,
+        none = layer && !layer.drew;
+      layer = undefined;
+      if (none) return [];
+      images.add(src);
+      const whole = { position: "absolute", display: "block", left: 0, top: 0, width: "100%" };
+      return [{ type: "image", src, style: words ? { ...whole, height: "100%" } : as } as Node];
+    };
+    if (!words) return drawn()[0];
+    const at = placed(el);
+    return {
+      type: "container",
+      style: { position: "relative", overflow: "hidden", ...as },
+      children: [
+        ...words.all.flatMap((l: Label, i) => [...drawn(i), ...set(l, at)]),
+        ...drawn(words.all.length),
+      ],
     } as Node;
   }
   if (el.el !== "img")
@@ -81,6 +97,7 @@ type Over = {
   at?: Moved;
   seen?: Box;
   clear?: boolean;
+  aside?: string;
 };
 /** Where a part is still told from what it's in: a pattern or a clip has a place of its own. */
 const PLACED = /^(svg|g|a|path|circle|ellipse|rect|line|polygon|polyline)$/;
@@ -92,11 +109,32 @@ function shown(el: El): Box | undefined {
   // one that's wider for its height than that shows more at its sides
   return Math.abs(W * h - H * w) <= w + h ? [x, y, x + w, y + h] : undefined;
 }
+/** How a drawing's own measure becomes the page's, for its words. */
+function placed(el: El): Moved {
+  const [x, y, w, h] = `${el.props.viewBox ?? ""}`.split(/[\s,]+/).map(Number),
+    { width = el.props.width ?? w, height = el.props.height ?? h } = el.props.style ?? {},
+    [W, H] = [width, height].map((n) => (/^[\d.]+(px)?$/.test(`${n}`) ? parseFloat(n) : NaN));
+  if (!h) return [1, 0, 0, 1, 0, 0];
+  if (!(W > 0 && H > 0) || !/^(xMidYMid( meet)?)?$/.test(el.props.preserveAspectRatio ?? ""))
+    throw new Error(
+      "an <svg> with words in it has a width and a height in numbers, or none but its viewBox, and no preserveAspectRatio",
+    );
+  const k = Math.min(W / w, H / h);
+  return [k, 0, 0, k, (W - w * k) / 2 - x * k, (H - h * k) / 2 - y * k];
+}
+/** While a drawing with words is written: which of its layers this is, and what's in which. */
+let layer: { over: Map<El, number>; only: number; drew: number } | undefined;
 /** A drawing, as its file would have it. */
 function written(el: El, over: Over = {}): string {
   if (el.text !== undefined) return safe(el.text);
-  if (el.el === "text")
-    throw new Error("words aren't drawn in an <svg>: put them in a <div> over it");
+  if (el.el === "text") {
+    if (layer && !over.aside) return "";
+    throw new Error(`words can't be in a drawing's ${over.aside}: put them in the drawing itself`);
+  }
+  if (layer?.over.has(el)) {
+    if (layer.over.get(el) !== layer.only) return "";
+    layer.drew++;
+  }
   const { style, children: _, ref: __, pathLength: whole, ...props } = el.props,
     is: Record<string, any> = {},
     css: string[] = [];
@@ -158,6 +196,7 @@ function written(el: El, over: Over = {}): string {
       at,
       seen,
       clear: clear < 1 || over.clear,
+      aside: ASIDE.test(el.el) ? `<${el.el}>` : over.aside,
     }),
   );
   if (el.el === "g" && !inner.join("")) return "";
@@ -204,10 +243,13 @@ export async function lines(el: El) {
     runs: Run[] = [];
   const read = (m: typeof root, of: El | undefined, over: number) => {
     const [a, , , d, e, f] = m.transform,
-      seen = over * (of && !(of as any).surface ? Number(of.props.style?.opacity ?? 1) : 1),
+      seen =
+        over *
+        (of && of.el !== "svg" && !(of as any).surface ? Number(of.props.style?.opacity ?? 1) : 1),
       // its words are its own children, which are measured with it
-      inner = of?.children.filter((c) => c.text === undefined),
-      all = [inner, of?.children].find((l) => l?.length === m.children.length);
+      its = of?.el === "svg" ? undefined : of?.children,
+      inner = its?.filter((c) => c.text === undefined),
+      all = [inner, its].find((l) => l?.length === m.children.length);
     for (const r of m.runs)
       if (r.text.trim())
         runs.push({

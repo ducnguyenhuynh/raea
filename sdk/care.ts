@@ -47,7 +47,22 @@ const look = (m: any) => {
   );
 };
 
+/** Three.js begins to remember what a shape was as it's drawn a second time, so one that changed after the first was taken for
+ *  unchanged, and its new points never reached the graphics chip. Here it remembers from the first. */
+let minds = false;
+function mind() {
+  if (minds) return;
+  minds = true;
+  const its = (THREE as any).NodeMaterialObserver.prototype,
+    { needsRefresh } = its;
+  its.needsRefresh = function (drawn: any, frame: any) {
+    this.getGeometryData(drawn.geometry);
+    return needsRefresh.call(this, drawn, frame);
+  };
+}
+
 export function care(scene: THREE.Scene) {
+  mind();
   const at = new THREE.Vector3(),
     to = new THREE.Vector3(),
     view = new THREE.Matrix4(),
