@@ -15,8 +15,26 @@ const run = promisify(execFile),
   at = (n) => join(dir, n),
   here = (n) => fileURLToPath(new URL(n, import.meta.url)),
   big = { maxBuffer: 1 << 29, encoding: "buffer", timeout: 100e3 };
-const ffmpeg = async (...a) =>
-  (await run("ffmpeg", ["-nostdin", "-v", "error", "-y", ...a], big)).stdout;
+import { appendFileSync } from "node:fs";
+import { spawnSync as look } from "node:child_process";
+const say = (t) => appendFileSync("/tmp/hang.log", `${new Date().toISOString()} ${process.pid} ${t}\n`);
+const ffmpeg = async (...a) => {
+  const p = run("ffmpeg", ["-nostdin", "-v", "error", "-y", ...a], big),
+    c = p.child,
+    on = a.at(-1).split("/").at(-1);
+  c.on("exit", (code) => say(`${on} exit ${code}`));
+  c.on("close", (code) => say(`${on} close ${code}`));
+  for (const o of ["stdout", "stderr"]) c[o].on("end", () => say(`${on} ${o} end`)).on("close", () => say(`${on} ${o} close`));
+  const w = setTimeout(() => {
+    say(`STUCK ${on} pid ${c.pid} exitCode ${c.exitCode} signal ${c.signalCode} out ${c.stdout.readableEnded} err ${c.stderr.readableEnded}`);
+    say(look("sh", ["-c", `ps -o pid,ppid,etime,time,stat,command -p ${c.pid}; sample ${c.pid} 1 | head -120; lsof -p ${c.pid} | tail -20; echo OURS; lsof -p ${process.pid} | grep -E "PIPE|unix" | head -40`], { encoding: "utf8" }).stdout);
+  }, 40e3);
+  try {
+    return (await p).stdout;
+  } finally {
+    clearTimeout(w);
+  }
+};
 const raea = (args, env) =>
   run(process.execPath, [here("../../sdk/cli.mjs"), ...args], {
     env: { ...process.env, SDL_AUDIODRIVER: "dummy", MEDIA: dir, ...env },
