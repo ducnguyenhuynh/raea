@@ -1,0 +1,352 @@
+[
+  {
+    "name": "animate_model",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "request_id": {
+          "type": "string"
+        },
+        "task_id": {
+          "type": "string"
+        },
+        "action_ids": {
+          "type": ["null", "array"],
+          "items": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "minItems": 1,
+          "maxItems": 10,
+          "uniqueItems": true
+        },
+        "motion_task_id": {
+          "type": "string"
+        }
+      },
+      "required": ["request_id", "task_id"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "create_upload",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "purpose": {
+          "type": "string",
+          "enum": ["image", "model"]
+        },
+        "format": {
+          "type": "string",
+          "enum": ["jpeg", "jpg", "png", "webp", "fbx", "glb", "gltf", "obj", "stl"]
+        },
+        "size_bytes": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "required": ["purpose", "format", "size_bytes"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "download_model",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "task_id": {
+          "type": "string"
+        },
+        "format": {
+          "type": "string",
+          "enum": ["glb", "fbx", "obj", "usdz", "stl", "3mf", "blend"]
+        },
+        "consumer": {
+          "type": "string"
+        },
+        "no_zip": {
+          "type": "boolean"
+        },
+        "animation": {
+          "type": "string",
+          "enum": ["walking", "running"]
+        }
+      },
+      "required": ["task_id", "format"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "get_balance",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "get_task",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "task_id": {
+          "type": "string"
+        },
+        "task_type": {
+          "type": "string"
+        },
+        "wait_seconds": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 45
+        }
+      },
+      "required": ["task_id"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "image_to_3d",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "request_id": {
+          "type": "string"
+        },
+        "image_url": {
+          "type": "string"
+        },
+        "image_file": {
+          "type": "object",
+          "properties": {
+            "download_url": {
+              "type": "string"
+            },
+            "file_id": {
+              "type": "string"
+            },
+            "mime_type": {
+              "type": "string"
+            },
+            "file_name": {
+              "type": "string"
+            }
+          },
+          "required": ["download_url", "file_id"]
+        },
+        "should_texture": {
+          "type": ["null", "boolean"]
+        },
+        "ai_model": {
+          "type": "string",
+          "enum": [
+            "latest",
+            "meshy-smart-topology-latest",
+            "meshy-7.5",
+            "meshy-7.1",
+            "meshy-7",
+            "meshy-t3-preview",
+            "meshy-t2.5",
+            "meshy-t2"
+          ]
+        },
+        "topology": {
+          "type": "string"
+        },
+        "texture_prompt": {
+          "type": "string",
+          "maxLength": 800
+        },
+        "enable_pbr": {
+          "type": ["null", "boolean"]
+        },
+        "should_remesh": {
+          "type": ["null", "boolean"]
+        },
+        "geometry_resolution": {
+          "type": "string"
+        },
+        "image_upload_id": {
+          "type": "string"
+        },
+        "texture_model": {
+          "type": "string",
+          "enum": ["meshy-7", "meshy-n1"]
+        },
+        "target_polycount": {
+          "type": ["null", "integer"]
+        },
+        "add_low_poly": {
+          "type": "boolean"
+        },
+        "pose_mode": {
+          "type": "string",
+          "enum": ["t-pose", "a-pose"]
+        },
+        "auto_size": {
+          "type": "boolean"
+        },
+        "origin_at": {
+          "type": "string",
+          "enum": ["bottom", "center"]
+        }
+      },
+      "required": ["request_id"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "image_to_image",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "request_id": {
+          "type": "string"
+        },
+        "prompt": {
+          "type": "string"
+        },
+        "image_url": {
+          "type": "string"
+        },
+        "image_file": {
+          "type": "object",
+          "properties": {
+            "download_url": {
+              "type": "string"
+            },
+            "file_id": {
+              "type": "string"
+            },
+            "mime_type": {
+              "type": "string"
+            },
+            "file_name": {
+              "type": "string"
+            }
+          },
+          "required": ["download_url", "file_id"]
+        },
+        "aspect_ratio": {
+          "type": "string",
+          "enum": ["1:1", "16:9", "9:16", "4:3", "3:4", "3:2", "2:3"]
+        },
+        "image_upload_id": {
+          "type": "string"
+        },
+        "ai_model": {
+          "type": "string",
+          "enum": [
+            "nano-banana",
+            "nano-banana-2",
+            "nano-banana-2-lite",
+            "nano-banana-2-1",
+            "nano-banana-3",
+            "nano-banana-pro"
+          ]
+        }
+      },
+      "required": ["request_id", "prompt"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "list_animations",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "search": {
+          "type": "string"
+        },
+        "category": {
+          "type": "string"
+        },
+        "sub_category": {
+          "type": "string"
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200
+        },
+        "rig_type": {
+          "type": "string",
+          "enum": ["biped", "quadruped"]
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "rig_model",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "request_id": {
+          "type": "string"
+        },
+        "task_id": {
+          "type": "string"
+        },
+        "height_meters": {
+          "type": ["null", "number"],
+          "exclusiveMinimum": 0
+        },
+        "skeleton_template": {
+          "type": "string",
+          "enum": [
+            "meshyrig",
+            "mixamo",
+            "ue5_mannequin",
+            "max_biped",
+            "unity_humanoid",
+            "maya_human_ik",
+            "blender_rigify_basic_human",
+            "cc5_hd_neutral_base",
+            "daz_genesis9"
+          ]
+        },
+        "include_fingers": {
+          "type": ["null", "boolean"]
+        },
+        "animation_type": {
+          "type": "string",
+          "enum": ["biped", "quadruped"]
+        }
+      },
+      "required": ["request_id", "task_id"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "text_to_image",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "request_id": {
+          "type": "string"
+        },
+        "prompt": {
+          "type": "string"
+        },
+        "aspect_ratio": {
+          "type": "string",
+          "enum": ["1:1", "16:9", "9:16", "4:3", "3:4", "3:2", "2:3"]
+        },
+        "ai_model": {
+          "type": "string",
+          "enum": [
+            "nano-banana",
+            "nano-banana-2",
+            "nano-banana-2-lite",
+            "nano-banana-2-1",
+            "nano-banana-3",
+            "nano-banana-pro"
+          ]
+        }
+      },
+      "required": ["request_id", "prompt"],
+      "additionalProperties": false
+    }
+  }
+]

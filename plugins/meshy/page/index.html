@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="vi">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <title>Nhân vật</title>
+    <!-- raea's own, for its colours and letters -->
+    <link rel="stylesheet" href="/app.css" />
+    <link rel="stylesheet" href="page.css" />
+    <script type="importmap" nonce="NONCE">
+      {
+        "imports": {
+          "three": "/~meshy/three/build/three.module.js",
+          "three/addons/": "/~meshy/three/examples/jsm/"
+        }
+      }
+    </script>
+    <script type="module" src="page.js" nonce="NONCE"></script>
+  </head>
+  <body>
+    <header id="top"></header>
+    <div id="work">
+      <nav id="cast" aria-label="Các nhân vật"></nav>
+      <section id="steps" aria-label="Thiết kế"></section>
+      <section id="stage" aria-label="Xem trước"></section>
+    </div>
+    <dialog id="ask"></dialog>
+    <p id="said" role="status" aria-live="polite"></p>
+  </body>
+</html>
