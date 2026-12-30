@@ -128,7 +128,8 @@ const within = (space: string, from: string) => {
 export function open(file: string, from = dirname(file)) {
   const space = dirname(full(file)),
     dir = within(space, from),
-    db = new DatabaseSync(file, { timeout: 10000, enableForeignKeyConstraints: true });
+    // turns aren't taken in order, so of many writers one may wait long. Who ended has let go of it
+    db = new DatabaseSync(file, { timeout: 60000, enableForeignKeyConstraints: true });
   try {
     db.exec("PRAGMA synchronous = FULL; BEGIN IMMEDIATE");
     const { application_id: app } = db.prepare("PRAGMA application_id").get() as any,
