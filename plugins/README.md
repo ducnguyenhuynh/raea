@@ -6,6 +6,20 @@ Thư mục này thêm tính năng cho raea mà không sửa file nào của raea
 
 Rồi mở <http://localhost:4300>. Lệnh này tự mở raea nếu raea chưa chạy. Vào thẳng cổng của raea (4100) thì vẫn là raea gốc, không có plugin. Cần Node 24 trở lên, và chạy `bun install` một lần trong repo.
 
+## Trợ lý
+
+Icon tròn nổi ở góc dưới bên phải mở một khung chat, dùng được ở mọi trang của raea. Icon che mất thứ gì thì kéo nó đi chỗ khác, lần sau nó vẫn ở đó. Số trên icon là số việc đang đợi bạn trả lời. Nói bằng lời thường: "tay nó cứng quá", "đoạn này nhanh lên chút". Trợ lý biết bạn đang mở dự án nào, video nào, ở giây thứ mấy (dòng **Đang xem** dưới ô nhắn). Gửi kèm hình được: dán, kéo thả, hoặc bấm nút hình.
+
+**Cần có.** [Claude Code](https://claude.com/claude-code) trên máy này, đã đăng nhập. Trợ lý dùng tài khoản đó và tính vào lượt của tài khoản đó.
+
+**Nó làm được gì.** Đọc và sửa cảnh, chạy lệnh của raea, tự xem hình trước và sau khi sửa, dựng video, mở kết quả cho bạn xem. Mỗi việc hiện một dòng; bấm vào để xem đủ. Nút vuông để dừng giữa chừng. Nhắn thêm khi nó đang làm thì nó làm tiếp ngay sau đó.
+
+**Khi nào nó hỏi.** Khi có nhiều cách và tùy ý thích của bạn, và trước mọi việc không nằm trong danh sách ở `assistant/leave.ts`: lệnh chuyển bước, file không phải cảnh hay ghi chú, lệnh raea mới mà plugin chưa biết. Bấm nút hoặc gõ câu trả lời; nó đợi bao lâu cũng được. Duyệt, chia sẻ, đăng và xóa video thì nó không làm. Tạo nhân vật 3D và cử động mới vẫn ở mục **Nhân vật**, vì tốn credit.
+
+**Nó bị giữ ở đâu.** Chỉ đọc và ghi file trong workspace, không có dòng lệnh, không ra internet. Cảnh của raea là code, mà trên Mac raea chạy code đó với mọi quyền của người mở nó. Vì vậy phần raea chạy cho trợ lý được `assistant/fence.ts` nhốt bằng sandbox của macOS: ngoài workspace thì không ghi được gì, không đọc được file cá nhân, không mở được chương trình khác. Trên Linux thì raea có rào riêng; trên Windows thì không có.
+
+**Dữ liệu nằm ở đâu.** Các cuộc trò chuyện: `~/.local/share/raea-assistant/`. Cuộc đã xóa nằm trong `.trash` ở đó. Lời dặn cho trợ lý là `assistant/told.md`, sửa xong thì cuộc trò chuyện mới sẽ theo.
+
 ## Nhân vật (Meshy)
 
 Mục **Nhân vật** trong menu: tả bằng lời hoặc tải hình lên, sửa hình cho ưng, dựng 3D, chọn cử động, rồi tải `.glb` về hoặc đưa vào space.
@@ -38,4 +52,4 @@ Gộp bản mới vào nhánh này rồi chạy test. Bài `what's known of raea
 
 ## Thêm plugin
 
-Một thư mục cạnh `meshy/`, xuất ra một `Plugin` (xem `serve.ts`), rồi thêm vào `PLUGINS`. Những gì cần biết về file của raea nằm hết ở `raea.ts`.
+Một thư mục cạnh `meshy/`, xuất ra một `Plugin` (xem `serve.ts`), rồi thêm vào `PLUGINS`. Trang của plugin thay chỗ trang của raea; `beside: true` thì đứng cạnh, ở mọi trang, và mở bằng icon nổi thay vì một dòng trong menu. Những gì cần biết về file của raea nằm hết ở `raea.ts`.
