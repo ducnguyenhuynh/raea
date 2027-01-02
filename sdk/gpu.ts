@@ -1,7 +1,7 @@
 // What Three.js needs of a browser: a GPU, and a canvas that hands out one texture. And the way out: a frame as the two
 // planes a video codec takes, or as RGBA for a still.
 import gpu from "@kmamal/gpu";
-import { begin, works } from "./frames";
+import { begin, works, writes } from "./frames";
 const shares = begin();
 const { create, renderGPUDeviceToWindow, getWindowCapabilities, ...globals } = gpu as any;
 Object.assign(globalThis, globals);
@@ -25,9 +25,14 @@ export const chip = adapter.info.description || adapter.info.device;
 const { maxBufferSize, maxStorageBufferBindingSize } = adapter.limits;
 export const device = await adapter.requestDevice({
   requiredLimits: { maxBufferSize, maxStorageBufferBindingSize },
+  // what cleans followed light is twice as fast with half as long numbers
+  requiredFeatures: adapter.features.has("shader-f16") ? ["shader-f16"] : [],
 });
 /** Whether the chip's video part and WebGPU have a video's frames between them. */
 export const inPlace = shares && (await works(device));
+/** Whether a film's video is written that way. */
+export const straight = ({ width, height }: { width: number; height: number }) =>
+  inPlace && writes(width, height);
 
 export function canvas(width: number, height: number) {
   const texture = device.createTexture({

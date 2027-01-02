@@ -3,15 +3,28 @@
 import { type Node, Renderer } from "@takumi-rs/core";
 import { readFileSync } from "node:fs";
 import { type Box, length, type Moved, moved, outside } from "./draw";
+import { ASIDE, type Label, labels, set } from "./labels";
 import { type El, world } from "./scene";
 
 const painter = new Renderer(),
   files = new Map<string, Buffer>();
 /** The names of the fonts there are to draw with. */
 export const families = new Set<string>();
+/** The family in each font's file. */
+const inFile = new Map<string, string>();
+/** A film's fonts, one after another: words with no font of their own are in the first of them. */
+export const fonts = async (files: string[] = []) => {
+  for (const f of files) await font(f);
+};
 export const font = async (file: string) => {
-  for (const f of await painter.registerFont(readFileSync(file)))
+  if (typeof file !== "string")
+    throw new Error(
+      'fonts takes the files themselves: import face from "./its-file.woff2", and fonts: [face]. A font goes by the name that\'s in its file',
+    );
+  for (const f of await painter.registerFont(readFileSync(file))) {
     families.add(f.name.toLowerCase());
+    inFile.set(file, f.name);
+  }
 };
 
 const plain: Record<string, object> = {
@@ -19,7 +32,33 @@ const plain: Record<string, object> = {
   b: { fontWeight: 700 },
   i: { fontStyle: "italic" },
 };
-function node(el: El, images: Set<string>, reach: { by: number }): Node {
+const dots = (v: any) => (/^-?[\d.]+(px)?$/.test(`${v}`) ? parseFloat(v) : Number.NaN);
+/** How wide an element is, by how wide there's `room` for in what it's in. Not a number where that's only known once it's laid out. */
+function wide(is: any = {}, room: number): number {
+  if (is.width !== undefined)
+    return /%$/.test(is.width) ? (room * parseFloat(is.width)) / 100 : dots(is.width);
+  if (is.position !== "absolute") return room;
+  const side = (k: string) => dots(is[k] ?? is.inset);
+  return room - side("left") - side("right");
+}
+/** How large a drawing is. As in a browser, one that says nothing is as wide as there's room for, and keeps its shape; where that isn't
+ *  known it's as large as its own measure. */
+function sized({ props: { style = {}, ...props } }: El, room: number) {
+  const [, , w, h] = `${props.viewBox ?? ""}`.split(/[\s,]+/).map(Number),
+    size = (n: any) => (n === undefined || n === "auto" || /[^\d.]/.test(`${n}`) ? n : +n),
+    given = { width: size(style.width ?? props.width), height: size(style.height ?? props.height) };
+  if (!w || !h) return { width: given.width ?? "100%", height: given.height ?? "100%" };
+  if (given.width === undefined && given.height !== undefined) {
+    const high = dots(given.height);
+    return { ...given, width: high ? (high * w) / h : w };
+  }
+  const { left = 0 } = style.position === "absolute" ? style : {},
+    is = given.width === undefined ? room - (dots(left) || 0) : wide(given, room);
+  return is > 0
+    ? { width: is, height: given.height ?? (is * h) / w }
+    : { width: given.width ?? w, height: given.height ?? h };
+}
+function node(el: El, images: Set<string>, reach: { by: number }, room: number): Node {
   if (el.text !== undefined) return { type: "text", text: el.text };
   const full =
     el.el === "video"
@@ -39,27 +78,48 @@ function node(el: El, images: Set<string>, reach: { by: number }): Node {
   );
   reach.by = Math.max(reach.by, Math.max(...far) + (parseFloat(style?.fontSize) || 0) * 0.3);
   if (el.el === "svg") {
-    const src = `svg:${written(el)}`,
-      [, , w, h] = `${el.props.viewBox ?? ""}`.split(/[\s,]+/).map(Number),
-      size = (n: any) => (n === undefined || /[^\d.]/.test(`${n}`) ? n : +n);
-    images.add(src);
+    const its = sized(el, room),
+      as = { display: "block", ...style, ...its },
+      words = labels(el);
+    const drawn = (only?: number): Node[] => {
+      layer = words && { over: words.over, only: only!, drew: 0 };
+      const src = `svg:${written(el)}`,
+        none = layer && !layer.drew;
+      layer = undefined;
+      if (none) return [];
+      images.add(src);
+      const whole = { position: "absolute", display: "block", left: 0, top: 0, width: "100%" };
+      return [{ type: "image", src, style: words ? { ...whole, height: "100%" } : as } as Node];
+    };
+    if (!words) return drawn()[0];
+    const at = placed(el, its);
     return {
-      type: "image",
-      src,
-      style: {
-        display: "block",
-        width: size(el.props.width) ?? (w || "100%"),
-        height: size(el.props.height) ?? (h || "100%"),
-        ...style,
-      },
+      type: "container",
+      style: { position: "relative", overflow: "hidden", ...as },
+      children: [
+        ...words.all.flatMap((l: Label, i) => [...drawn(i), ...set(l, at)]),
+        ...drawn(words.all.length),
+      ],
     } as Node;
   }
-  if (el.el !== "img")
+  if (el.el !== "img") {
+    const all = { ...full, ...style } as any,
+      // a row shares its room out, and one with a margin of its own inside has less
+      inner =
+        /flex|grid/.test(all.display) || /padding|border(?!Radius)/.test(Object.keys(all).join());
     return {
       type: "container",
       style: { ...(plain[el.el] ?? { display: "block" }), ...full, ...style },
-      children: el.children.map((c) => node(c, images, reach)),
+      children: el.children.map((c) =>
+        node(
+          c,
+          images,
+          reach,
+          inner && c.props?.style?.position !== "absolute" ? Number.NaN : wide(all, room),
+        ),
+      ),
     } as Node;
+  }
   images.add(el.props.src);
   return { type: "image", src: el.props.src, style: { display: "block", ...style } } as Node;
 }
@@ -81,6 +141,7 @@ type Over = {
   at?: Moved;
   seen?: Box;
   clear?: boolean;
+  aside?: string;
 };
 /** Where a part is still told from what it's in: a pattern or a clip has a place of its own. */
 const PLACED = /^(svg|g|a|path|circle|ellipse|rect|line|polygon|polyline)$/;
@@ -92,11 +153,31 @@ function shown(el: El): Box | undefined {
   // one that's wider for its height than that shows more at its sides
   return Math.abs(W * h - H * w) <= w + h ? [x, y, x + w, y + h] : undefined;
 }
+/** How a drawing's own measure becomes the page's, for its words. */
+function placed(el: El, { width, height }: { width: any; height: any }): Moved {
+  const [x, y, w, h] = `${el.props.viewBox ?? ""}`.split(/[\s,]+/).map(Number),
+    [W, H] = [dots(width), dots(height)];
+  if (!h) return [1, 0, 0, 1, 0, 0];
+  if (!(W > 0 && H > 0) || !/^(xMidYMid( meet)?)?$/.test(el.props.preserveAspectRatio ?? ""))
+    throw new Error(
+      "an <svg> with words in it has a width and a height in numbers, or none but its viewBox, and no preserveAspectRatio",
+    );
+  const k = Math.min(W / w, H / h);
+  return [k, 0, 0, k, (W - w * k) / 2 - x * k, (H - h * k) / 2 - y * k];
+}
+/** While a drawing with words is written: which of its layers this is, and what's in which. */
+let layer: { over: Map<El, number>; only: number; drew: number } | undefined;
 /** A drawing, as its file would have it. */
 function written(el: El, over: Over = {}): string {
   if (el.text !== undefined) return safe(el.text);
-  if (el.el === "text")
-    throw new Error("words aren't drawn in an <svg>: put them in a <div> over it");
+  if (el.el === "text") {
+    if (layer && !over.aside) return "";
+    throw new Error(`words can't be in a drawing's ${over.aside}: put them in the drawing itself`);
+  }
+  if (layer?.over.has(el)) {
+    if (layer.over.get(el) !== layer.only) return "";
+    layer.drew++;
+  }
   const { style, children: _, ref: __, pathLength: whole, ...props } = el.props,
     is: Record<string, any> = {},
     css: string[] = [];
@@ -158,6 +239,7 @@ function written(el: El, over: Over = {}): string {
       at,
       seen,
       clear: clear < 1 || over.clear,
+      aside: ASIDE.test(el.el) ? `<${el.el}>` : over.aside,
     }),
   );
   if (el.el === "g" && !inner.join("")) return "";
@@ -179,7 +261,7 @@ async function measured(el: El) {
   const { W, H } = world,
     used = new Set<string>(),
     reach = { by: 0 },
-    page = box({ position: "relative", width: W, height: H }, node(el, used, reach));
+    page = box({ position: "relative", width: W, height: H }, node(el, used, reach, W));
   const images = [...used].map((src) => ({
     src,
     // one that moves is another each time, so it isn't kept
@@ -204,10 +286,13 @@ export async function lines(el: El) {
     runs: Run[] = [];
   const read = (m: typeof root, of: El | undefined, over: number) => {
     const [a, , , d, e, f] = m.transform,
-      seen = over * (of && !(of as any).surface ? Number(of.props.style?.opacity ?? 1) : 1),
+      seen =
+        over *
+        (of && of.el !== "svg" && !(of as any).surface ? Number(of.props.style?.opacity ?? 1) : 1),
       // its words are its own children, which are measured with it
-      inner = of?.children.filter((c) => c.text === undefined),
-      all = [inner, of?.children].find((l) => l?.length === m.children.length);
+      its = of?.el === "svg" ? undefined : of?.children,
+      inner = its?.filter((c) => c.text === undefined),
+      all = [inner, its].find((l) => l?.length === m.children.length);
     for (const r of m.runs)
       if (r.text.trim())
         runs.push({
@@ -282,4 +367,31 @@ export async function paint(el: El, scale: number, pixels: boolean) {
     if (a < 255) for (let k = i - 3; k < i; k++) data[k] = (data[k] * a + 127) / 255;
   }
   return { box: rect(root), at: [x0, y0, w, h], pixels: data, width, height };
+}
+/** The outline of every letter in some words, where it is, and the middle of the lines. */
+export async function outlines(text: string, is: { font?: string; weight?: number; size: number }) {
+  const font = inFile.get(is.font ?? "") ?? is.font;
+  if (font && !families.has(font.toLowerCase()))
+    throw new Error(`there's no font "${is.font}": import its file, and put it in fonts: [ … ]`);
+  const wide = (Math.max(...text.split("\n").map((l) => l.length)) + 2) * is.size * 2,
+    svg = await painter.renderSvg(
+      box(
+        {
+          width: wide,
+          fontSize: is.size,
+          fontFamily: font,
+          fontWeight: is.weight,
+          lineHeight: 1.1,
+          textAlign: "center",
+          whiteSpace: "pre",
+        },
+        { type: "text", text },
+      ),
+      { width: wide, height: (text.split("\n").length + 1) * is.size * 2 },
+    ),
+    drawn = new Map([...svg.matchAll(/<path id="(\w+)" d="([^"]*)"/g)].map((m) => [m[1], m[2]]));
+  const glyphs = [...svg.matchAll(/<use href="#(\w+)"(?: x="([-\d.]+)")?(?: y="([-\d.]+)")?/g)].map(
+    ([, id, x = 0, y = 0]) => ({ d: drawn.get(id) ?? "", x: +x, y: +y }),
+  );
+  return { glyphs, middle: wide / 2 };
 }

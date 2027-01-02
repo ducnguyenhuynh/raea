@@ -1,4 +1,4 @@
-declare module "*.metal" {
+declare module "*.slang" {
   const code: string;
   export default code;
 }
@@ -27,6 +27,22 @@ declare module "*.mp3" {
   export default file;
 }
 declare module "*.m4a" {
+  const file: string;
+  export default file;
+}
+declare module "*?audio" {
+  const file: string;
+  export default file;
+}
+declare module "*.opus" {
+  const file: string;
+  export default file;
+}
+declare module "*.flac" {
+  const file: string;
+  export default file;
+}
+declare module "*.aac" {
   const file: string;
   export default file;
 }
@@ -71,6 +87,10 @@ declare module "*.cube" {
   export default file;
 }
 declare module "*.glb" {
+  const file: string;
+  export default file;
+}
+declare module "*.tza" {
   const file: string;
   export default file;
 }

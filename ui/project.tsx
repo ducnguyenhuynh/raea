@@ -1,8 +1,10 @@
 // A project on one screen: its matrix, the video, and what's been said of it, with one row under all three for what's
 // picked, what's decided of it, and what's said next.
+import { uiText } from "./lang.ts";
 import { createEffect, createMemo, createSignal, For, Show, untrack } from "solid-js";
 import type { Noted } from "../sdk/edit/commands.ts";
 import { type Ink, named as factorsSaid } from "../sdk/edit/cut.ts";
+import { FACTS } from "../sdk/edit/learned.ts";
 import type { Standing, Video } from "../sdk/edit/review.ts";
 import {
   act as change,
@@ -34,8 +36,10 @@ import {
   day,
   days,
   entries,
+  type Group,
   many,
   named,
+  same,
   spoken,
   type View,
   within,
@@ -43,40 +47,46 @@ import {
 import type { Review } from "./adds.tsx";
 import { Report } from "./report.tsx";
 import { Before } from "./before.tsx";
+import { Answer, Comments } from "../library/solid/comment.tsx";
 import { Comment } from "./comment.tsx";
 import { productOf, Whose } from "./flow.tsx";
 import { logo } from "./main.tsx";
-import { Marks, Markup } from "./marks.tsx";
-import { type Group, Matrix } from "./matrix.tsx";
 import {
-  AppLogo,
-  None,
   act,
   agentOf,
+  AppLogo,
   away,
   Button,
   Cat,
-  choices,
   clock,
+  Dot,
   dragged,
   Edge,
+  Face,
   Icon,
   IconButton,
-  type Item,
+  Input,
   Logo,
+  Marks,
+  Markup,
+  Matrix,
+  menu,
+  type MenuItem,
   Names,
+  None,
   onKeys,
-  Pop,
+  person,
+  Popover,
   put,
   Say,
-  Seg,
-  tell,
-  Thumb,
+  Segment,
+  Tag,
+  toast,
   Top,
-  person,
   yes,
 } from "./parts.tsx";
-import { type Handle, type Part, Player } from "./player.tsx";
+import type { Part, PlayerHandle } from "../library/solid/player.tsx";
+import { Player } from "./player.tsx";
 import { Questions } from "./questions.tsx";
 import { Posting, Share } from "./share.tsx";
 import { onward } from "./space.tsx";
@@ -113,7 +123,13 @@ export function Project(p: {
     ),
     notes = () => loaded().notes,
     one = () => videos().length < 2,
-    all = createMemo(() => axes(videos()));
+    all = createMemo(() => axes(videos())),
+    squares = createMemo(() =>
+      videos().map(({ id, factors, standing }, i) => ({
+        ...{ id, factors, standing, label: `Cut ${i + 1}` },
+        still: still(self(), videos()[i]),
+      })),
+    );
   const [view, setView] = createSignal<View>({ off: [], hidden: {} }),
     /** the group that was picked, and whether what's decided is about all of it or only the video that's open */
     [group, setGroup] = createSignal<Group>(),
@@ -131,7 +147,7 @@ export function Project(p: {
     [clocked, setClocked] = createSignal<boolean>(),
     [naming, setNaming] = createSignal(false),
     [reply, setReply] = createSignal<{ to: number; fix?: string; back?: boolean }>();
-  let player: Handle | undefined, field: HTMLInputElement | undefined;
+  let player: PlayerHandle | undefined, field: HTMLInputElement | undefined;
   const grid = () => panes().grid && !one(),
     seen = () => videos().filter((v) => within(v.factors, group() ?? {})),
     video = createMemo(() => videos().find((v) => v.id === p.video) ?? seen()[0] ?? videos()[0]),
@@ -139,12 +155,17 @@ export function Project(p: {
     version = () => made().find((r) => r.id === old()) ?? made().at(-1),
     which = () => `${p.name} ${video()?.id}`,
     stood = () => `${which()} ${made().at(-1)?.id}`,
-    /** the video as it is now, made while it's watched: from when an agent works on it until it's made a version of it,
+    /** the video as it is now, made while it's watched: from when somebody works on it until there's a version of that,
      *  and when it's picked */
     live = () =>
       !guest() &&
       kind(version()?.file ?? ".mp4") === "video" &&
-      (old() === NOW || (old() === undefined && begun() === stood())),
+      (old() === NOW ||
+        (old() === undefined &&
+          (made().length
+            ? begun() === stood()
+            : // the first one, unless what an agent has to know first is asked on the card that's there before it
+              !!loaded().stage.film && !loaded().stage.asks.some((a) => !a.answer)))),
     aged = (r?: Video["versions"][number]) =>
       r === made().at(-1) ? "Newest" : `Version ${made().indexOf(r!) + 1}`,
     number = (v?: Video) => videos().indexOf(v!) + 1,
@@ -153,7 +174,7 @@ export function Project(p: {
     /** what's approved, or sent back, by the buttons */
     picked = () => (wide() ? seen() : [video()]),
     guest = () => !!here().guest,
-    me = () => (guest() ? `client:${called_()}` : here().person),
+    me = () => (guest() && !here().signed ? `client:${called_()}` : here().person),
     /** before there's anything to look at or anything said, there's nothing to say beside it */
     quiet = () => !videos().some((v) => v.versions.length) && !notes().length,
     /** a report's are out of the way until somebody wants them, and that's its own business */
@@ -280,7 +301,7 @@ export function Project(p: {
       }),
     approve = async (l: Video[]) => {
       const can = l.filter((v) => newest(v));
-      if (!can.length) return tell("There’s nothing made to approve yet.");
+      if (!can.length) return toast(uiText("There’s nothing made to approve yet."));
       const back = can.every((v) => v.standing === "approved"),
         go = back ? can : can.filter((v) => v.standing !== "approved"),
         after = seen(),
@@ -376,7 +397,7 @@ export function Project(p: {
           <Button
             kind="main"
             icon="check"
-            tip={
+            data-tip={
               videos().some((v) => v.standing === "review")
                 ? `${videos().filter((v) => v.standing === "approved").length} of ${videos().length} approved`
                 : undefined
@@ -391,30 +412,30 @@ export function Project(p: {
           <>
             {failed() && sends() && (
               <Button icon="check" onClick={() => void step()}>
-                Mark as sent
+                {uiText("Mark as sent")}
               </Button>
             )}
             <Button
               kind={ready() ? "main" : "solid"}
               icon="send"
-              tip={n() || !anyMade() ? undefined : "Comment first, then send it"}
+              data-tip={n() || !anyMade() ? undefined : uiText("Comment first, then send it")}
               onClick={() => (ready() ? void work() : speak())}
             >
               {failed()
                 ? sends()
-                  ? "Send again"
-                  : "Try again"
+                  ? uiText("Send again")
+                  : uiText("Try again")
                 : n()
                   ? `Send ${many(n(), "comment")}`
                   : anyMade()
-                    ? "Send"
-                    : "Start"}
+                    ? uiText("Send")
+                    : uiText("Start")}
             </Button>
           </>
         ) : (
           !place().asked &&
           place().step && (
-            <Button off>
+            <Button disabled>
               <Whose step={place().step!} />
               Waiting for {person(place().step!.by).name}
             </Button>
@@ -430,21 +451,21 @@ export function Project(p: {
         axis = all().find((a) => a.name === name),
         hidden = view().hidden[name ?? ""] ?? [],
         n = l.length > 1 ? ` ${can.length}` : "";
-      choices(
+      menu(
         e,
         [
           [
             can.length > 0 && {
-              name: yet ? `Approve${n}` : "Undo approval",
+              label: yet ? `Approve${n}` : "Undo approval",
               icon: yet ? "check" : "close",
               hint: yet ? "A" : undefined,
-              run: () => void approve(l),
+              onPick: () => void approve(l),
             },
             can.length > 0 && {
-              name: "Comment",
+              label: uiText("Comment"),
               icon: "comments",
               hint: "C",
-              run: () => {
+              onPick: () => {
                 if (l.length > 1) pick(g);
                 else open(l[0].id);
                 speak();
@@ -455,9 +476,9 @@ export function Project(p: {
             l.length > 1 &&
               axis &&
               axis.values.length - hidden.length > 1 && {
-                name: `Show only ${spoken(g[name!])}`,
+                label: `Show only ${spoken(g[name!])}`,
                 icon: "eye",
-                run: () =>
+                onPick: () =>
                   setView({
                     ...view(),
                     hidden: {
@@ -467,16 +488,16 @@ export function Project(p: {
                   }),
               },
             hidden.length > 0 && {
-              name: "Show all",
+              label: uiText("Show all"),
               icon: "eye",
-              run: () => setView({ ...view(), hidden: { ...view().hidden, [name!]: [] } }),
+              onPick: () => setView({ ...view(), hidden: { ...view().hidden, [name!]: [] } }),
             },
           ],
           [
             can.length > 0 && {
-              name: `Download${n}`,
+              label: `Download${n}`,
               icon: "download",
-              run: () => download(self(), can),
+              onPick: () => download(self(), can),
             },
           ],
         ],
@@ -488,31 +509,40 @@ export function Project(p: {
     noteMenu = (e: MouseEvent, n: Noted) => {
       const mine = n.who === me(),
         done = n.answers.length > 0;
-      choices(e, [
+      menu(e, [
         [
-          !guest() && { name: "Reply", icon: "reply", run: () => setReply({ to: n.id }) },
-          !guest() && !done && { name: "Mark as done", icon: "check", run: () => finish(n) },
-          !n.re && { name: "Show in the video", icon: "play", run: () => (setShown(), show(n)) },
+          !guest() && {
+            label: uiText("Reply"),
+            icon: "reply",
+            onPick: () => setReply({ to: n.id }),
+          },
+          !guest() &&
+            !done && { label: uiText("Mark as done"), icon: "check", onPick: () => finish(n) },
+          !n.re && {
+            label: uiText("Show in the video"),
+            icon: "play",
+            onPick: () => (setShown(), show(n)),
+          },
         ],
         [
           mine &&
             !done && {
-              name: "Edit",
+              label: uiText("Edit"),
               icon: "pencil",
-              run: () => setReply({ to: n.id, fix: n.text }),
+              onPick: () => setReply({ to: n.id, fix: n.text }),
             },
           {
-            name: "Copy text",
+            label: uiText("Copy text"),
             icon: "copy",
-            run: () => void act(navigator.clipboard.writeText(n.text), "Copied"),
+            onPick: () => void act(navigator.clipboard.writeText(n.text), "Copied"),
           },
         ],
         [
           mine && {
-            name: "Delete",
+            label: uiText("Delete"),
             icon: "trash",
             danger: true,
-            run: () => void act(undo(n.id), "Comment deleted"),
+            onPick: () => void act(undo(n.id), "Comment deleted"),
           },
         ],
       ]);
@@ -521,13 +551,13 @@ export function Project(p: {
     // a comment somebody marked as done can be opened again; what the agent did about one can't be
     reopen = (n: Noted) => n.answers.find((a) => a.op === "answer" && a.by === "person"),
     projectMenu = (e: MouseEvent) =>
-      choices(e, [
+      menu(e, [
         [
-          { name: "Rename", icon: "pencil", run: () => setNaming(true) },
+          { label: uiText("Rename"), icon: "pencil", onPick: () => setNaming(true) },
           {
-            name: "Download everything",
+            label: uiText("Download everything"),
             icon: "download",
-            run: () => download(self(), videos()),
+            onPick: () => download(self(), videos()),
           },
         ],
         [archive(p.space, card())],
@@ -536,7 +566,7 @@ export function Project(p: {
   onKeys((e) => {
     const t = e.target as Element;
     if (e.metaKey || e.ctrlKey || e.altKey || e.defaultPrevented) return;
-    if (document.querySelector("dialog[open], .menu:popover-open")) return;
+    if (document.querySelector("dialog[open], .raea-menu:popover-open")) return;
     if (t.closest("input, textarea, select, [popover]")) return;
     const by = { ArrowRight: 1, ArrowLeft: -1 }[e.key];
     if (is() === "report" && (by || (e.key === " " && !t.closest("button"))))
@@ -556,11 +586,22 @@ export function Project(p: {
     else return;
     e.preventDefault();
   });
+  // a player that comes back begins at the beginning
+  createEffect(is, () => {
+    setNow(0);
+  });
   // a video that was opened from somewhere else is the one the row below is about
   createEffect(
     () => working() && which(),
     (on) => {
       if (on) setBegun(untrack(stood));
+    },
+  );
+  // it may be worked on from somewhere else too: by an agent on their computer, or in an editor
+  createEffect(
+    () => [p.name, loaded().stage.film] as const,
+    (is, was) => {
+      if (was && is[0] === was[0] && is[1] && is[1] !== was[1]) setBegun(untrack(stood));
     },
   );
   createEffect(
@@ -576,22 +617,22 @@ export function Project(p: {
 
   /** what the group is, each value in its factor's colour */
   const Whole = () => (
-    <Show when={Object.keys(group() ?? {}).length} fallback="Everything">
+    <Show when={Object.keys(group() ?? {}).length} fallback={uiText("Everything")}>
       <Names of={called(group()!, all())} all={all()} />
     </Show>
   );
   const About = () => (
-    <Show when={group()} fallback={<b>{number(video()) ? cut() : "Nothing made yet"}</b>}>
-      <Seg
-        name="What this is about"
-        at={wide() ? "all" : "one"}
-        onPick={(v) => setSolo(v === "one")}
-        of={[
-          { is: "all", says: <Whole />, n: seen().length },
-          { is: "one", says: cut() },
+    <Show when={group()} fallback={<b>{number(video()) ? cut() : uiText("Nothing made yet")}</b>}>
+      <Segment
+        label={uiText("What this is about")}
+        value={wide() ? "all" : "one"}
+        onChange={(v) => setSolo(v === "one")}
+        items={[
+          { id: "all", label: <Whole />, count: seen().length },
+          { id: "one", label: cut() },
         ]}
       />
-      <IconButton icon="close" name="Let go of the group" onClick={() => pick()} />
+      <IconButton icon="close" label={uiText("Let go of the group")} onClick={() => pick()} />
     </Show>
   );
   const Answered = (a: { n: Noted }) => {
@@ -602,13 +643,9 @@ export function Project(p: {
     return (
       <For each={told()}>
         {(x) => (
-          <div class="answered">
-            <Cat of={id()} />
-            <p>
-              <b>{agent().name}</b> {x.op === "answer" ? x.text : x.why || x.did}
-            </p>
-            {a.n.after && <Thumb src={its(a.n.after!)} says="How it is now" />}
-          </div>
+          <Answer who={agent()} lead={<Cat of={id()} />} still={a.n.after && its(a.n.after)}>
+            {x.op === "answer" ? x.text : x.why || x.did}
+          </Answer>
         )}
       </For>
     );
@@ -619,9 +656,9 @@ export function Project(p: {
       style={{ "--wide": size(), ...dragged("video", "talk") }}
     >
       <Top
-        onMenu={guest() ? undefined : (e) => projectMenu(e)}
-        onBack={guest() ? undefined : () => p.onBack()}
-        logo={<Logo src={logo(p.space)} name={p.space.title} />}
+        onContextMenu={guest() ? undefined : (e) => projectMenu(e)}
+        onBack={guest() && !here().signed ? undefined : () => p.onBack()}
+        lead={<Logo src={logo(p.space)} name={p.space.title} />}
         title={
           naming() ? (
             <form
@@ -630,9 +667,9 @@ export function Project(p: {
                 rename(`${new FormData(e.currentTarget).get("name")}`);
               }}
             >
-              <input
+              <Input
                 name="name"
-                aria-label="Project name"
+                aria-label={uiText("Project name")}
                 autocomplete="off"
                 value={card().title}
                 ref={(f) => queueMicrotask(() => f.select())}
@@ -644,15 +681,15 @@ export function Project(p: {
             <h1 onDblClick={() => !guest() && setNaming(true)}>{card()?.title}</h1>
           )
         }
-        by={
+        beside={
           <>
             {guest() && <small class="from">From {here().name}</small>}
             <Show when={way().length}>
-              <Pop
+              <Popover
                 class="way"
                 button={(id) => (
                   <button type="button" class="versions" popovertarget={id}>
-                    {place().step?.says ?? "Done"}
+                    {place().step?.says ?? uiText("Done")}
                     <Icon name="chevron" />
                   </button>
                 )}
@@ -689,12 +726,12 @@ export function Project(p: {
                     </button>
                   )}
                 </For>
-              </Pop>
+              </Popover>
             </Show>
             <Show when={!one()}>
               <IconButton
                 icon={grid() ? "fold" : "unfold"}
-                name={grid() ? "Hide the matrix" : "Show the matrix"}
+                label={grid() ? uiText("Hide the matrix") : uiText("Show the matrix")}
                 class="wide"
                 onClick={() => setPanes((x) => ({ ...x, grid: !x.grid }))}
               />
@@ -705,30 +742,24 @@ export function Project(p: {
         <Show when={ready().length}>
           <IconButton
             icon="download"
-            name={ready().length > 1 ? `Download ${ready().length}` : "Download"}
+            label={ready().length > 1 ? `Download ${ready().length}` : uiText("Download")}
             onClick={() => download(self(), ready())}
           />
         </Show>
         {!guest() && anyMade() && <Send />}
         <Show when={!guest()}>
           <Due due={card()?.due} onDue={(d) => void put(page(), "due", d)} />
-          <Pop
+          <Popover
             class="rounds"
             button={(id) => (
-              <button
-                type="button"
-                class="quiet"
-                popovertarget={id}
-                aria-label={agent().name}
-                data-tip={agent().name}
-              >
+              <IconButton label={agent().name} popovertarget={id}>
                 <Cat of={loaded().id} live={working()} />
                 <Show when={job()?.state === "failed"}>
                   <span class="badge middle">
                     <Icon name="alert" />
                   </span>
                 </Show>
-              </button>
+              </IconButton>
             )}
           >
             <header>
@@ -760,12 +791,17 @@ export function Project(p: {
                 )}
               </For>
             </ol>
-          </Pop>
+          </Popover>
           {/* before anything's made, what's next is on the card in the middle */}
+          <Show when={quiet() && live() && !working() && !place().mine}>
+            <Button kind="main" icon="send" onClick={() => void work()}>
+              {uiText("Start")}
+            </Button>
+          </Show>
           <Show when={!quiet() || (place().mine && !place().asked && !working())}>
             {working() ? (
               <Button icon="stop" onClick={() => void act(stop(job()!.id), "Stopped")}>
-                Stop
+                {uiText("Stop")}
               </Button>
             ) : (
               <Show when={!waiting().length && loaded().stage.posting} fallback={<Next />}>
@@ -785,28 +821,36 @@ export function Project(p: {
         <Show when={!quiet()}>
           <IconButton
             icon={talk() ? "fold" : "unfold"}
-            name={talk() ? "Hide comments" : "Show comments"}
+            label={talk() ? uiText("Hide comments") : uiText("Show comments")}
             class="wide turned"
             onClick={() => setTalk(!talk())}
           >
-            {!talk() && here1().some(unmet) && <i class="count">{here1().filter(unmet).length}</i>}
+            {!talk() && here1().some(unmet) && <Dot count={here1().filter(unmet).length} />}
           </IconButton>
         </Show>
       </Top>
       <div class="columns">
         <Show when={grid()}>
-          <section class="sheet" aria-label="Matrix">
+          <section class="sheet" aria-label={uiText("Matrix")}>
             <Matrix
-              videos={videos()}
+              items={squares()}
+              facts={FACTS}
               view={view()}
               onView={setView}
               current={video()?.id}
-              onVideo={open}
+              onOpen={open}
               onAlone={alone}
-              group={group()}
-              onGroup={pick}
-              still={(v) => still(self(), v)}
-              said={waiting().map((n) => ({ who: n.who, of: about(n) }))}
+              value={group()}
+              onChange={pick}
+              people={(g) =>
+                [
+                  ...new Set(
+                    waiting()
+                      .filter((n) => same(about(n), g))
+                      .map((n) => n.who),
+                  ),
+                ].map((id) => ({ id, photo: person(id).photo }))
+              }
               onMenu={(e, g) =>
                 videoMenu(
                   e,
@@ -817,8 +861,10 @@ export function Project(p: {
             />
           </section>
         </Show>
-        {grid() && <Edge name="Width of the matrix" before={2} makes={[undefined, "video"]} />}
-        <section class="watch stack" aria-label="Video" data-size="video">
+        {grid() && (
+          <Edge label={uiText("Width of the matrix")} before={2} makes={[undefined, "video"]} />
+        )}
+        <section class="watch stack" aria-label={uiText("Video")} data-size="video">
           <Show
             when={version() || live()}
             fallback={
@@ -826,7 +872,7 @@ export function Project(p: {
                 <Before l={loaded()} guest={guest()} onStart={() => void work()} />
               ) : (
                 <div class="nothing">
-                  <h2>Its file is gone</h2>
+                  <h2>{uiText("Its file is gone")}</h2>
                   <p class="sunk">{video()!.versions.at(-1)!.file}</p>
                 </div>
               )
@@ -836,8 +882,8 @@ export function Project(p: {
               <Show when={!one()}>
                 <IconButton
                   icon="prev"
-                  name="Previous"
-                  off={seen().indexOf(video()) < 1}
+                  label={uiText("Previous")}
+                  disabled={seen().indexOf(video()) < 1}
                   onClick={() => turn(-1)}
                 />
               </Show>
@@ -848,8 +894,8 @@ export function Project(p: {
               <Show when={!one()}>
                 <IconButton
                   icon="next"
-                  name="Next"
-                  off={seen().indexOf(video()) === seen().length - 1}
+                  label={uiText("Next")}
+                  disabled={seen().indexOf(video()) === seen().length - 1}
                   onClick={() => turn(1)}
                 />
               </Show>
@@ -858,27 +904,27 @@ export function Project(p: {
                   type="button"
                   class="versions"
                   onClick={(e) =>
-                    choices(e, [
+                    menu(e, [
                       (is() === "video" && !guest() ? [NOW] : []).map(
-                        (): Item => ({
-                          name: "As it is now",
+                        (): MenuItem => ({
+                          label: uiText("As it is now"),
                           icon: live() ? "check" : "play",
-                          run: () => setOld(NOW),
+                          onPick: () => setOld(NOW),
                         }),
                       ),
                       made()
                         .map(
-                          (r, i): Item => ({
-                            name: aged(r),
+                          (r, i): MenuItem => ({
+                            label: aged(r),
                             icon: r === version() && !live() ? "check" : "clip",
-                            run: () => setOld(r === made().at(-1) && !live() ? undefined : r.id),
+                            onPick: () => setOld(r === made().at(-1) && !live() ? undefined : r.id),
                           }),
                         )
                         .toReversed(),
                     ])
                   }
                 >
-                  {live() ? "As it is now" : aged(version())}
+                  {live() ? uiText("As it is now") : aged(version())}
                   <Icon name="chevron" />
                 </button>
               </Show>
@@ -914,7 +960,20 @@ export function Project(p: {
             >
               {is() === "video" ? (
                 <Player
-                  ref={(h) => (player = h)}
+                  words={{
+                    play: uiText("Play"),
+                    pause: uiText("Pause"),
+                    soundOn: uiText("Sound on"),
+                    soundOff: uiText("Sound off"),
+                    mark: uiText("Mark up the video"),
+                    stopMarking: uiText("Stop marking"),
+                    gone: uiText("This video didn’t load."),
+                    where: uiText("Where it is"),
+                    stretch: uiText("Drag to cover a stretch"),
+                    full: uiText("Full screen"),
+                    comment: (time) => uiText(`Comment at ${time}`),
+                  }}
+                  controller={(h) => (player = h)}
                   of={which()}
                   src={version() && `${its(version()!.file)}?r=${version()!.id}`}
                   poster={version() && `${its(version()!.file)}?still=0&r=${version()!.id}`}
@@ -928,12 +987,12 @@ export function Project(p: {
                       : undefined
                   }
                   before={<Before l={loaded()} guest={guest()} onStart={() => void work()} />}
-                  wide={size()}
+                  ratio={size()}
                   marks={here1()
                     .filter((n) => unmet(n) && timed(n))
                     .map((n) => ({
                       id: n.id,
-                      who: n.who,
+                      photo: person(n.who).photo,
                       at: when(n),
                       until: n.until && when(n) + (n.until - n.shown) / RATE,
                     }))}
@@ -941,8 +1000,8 @@ export function Project(p: {
                     setShown();
                     show(notes().find((n) => n.id === id)!);
                   }}
-                  now={now()}
-                  onNow={setNow}
+                  value={now()}
+                  onChange={setNow}
                   part={part()}
                   onPart={(x) => {
                     setPart(x);
@@ -950,7 +1009,7 @@ export function Project(p: {
                   }}
                   onAlone={alone}
                 >
-                  {(wide) => (
+                  {(ratio) => (
                     <Show
                       when={part()}
                       fallback={
@@ -967,9 +1026,9 @@ export function Project(p: {
                     >
                       {(x) => (
                         <Markup
-                          who={me()}
-                          wide={wide}
-                          at={`${clock(x()[0])}${x()[1] - x()[0] > 0.3 ? `–${clock(x()[1])}` : ""}`}
+                          lead={<Face who={me()} />}
+                          ratio={ratio}
+                          placeholder={`Comment at ${clock(x()[0])}${x()[1] - x()[0] > 0.3 ? `–${clock(x()[1])}` : ""}`}
                           onSend={async (text, ink) => {
                             const [from, until] = x();
                             if (
@@ -1010,11 +1069,11 @@ export function Project(p: {
         </section>
         <Show when={talks()}>
           <Edge
-            name="Width of the comments"
+            label={uiText("Width of the comments")}
             before={grid() ? 3 : 2}
             makes={[grid() ? "video" : undefined, "talk"]}
           />
-          <section class="talk stack" aria-label="Comments" data-size="talk">
+          <section class="talk stack" aria-label={uiText("Comments")} data-size="talk">
             <Show when={!guest() && loaded().stage.asks.some((a) => !a.answer)}>
               <div class="question card stack">
                 <Questions
@@ -1026,17 +1085,17 @@ export function Project(p: {
               </div>
             </Show>
             <Show when={said().length > here1().length || every()}>
-              <Seg
-                name="Which comments"
-                at={every() ? "all" : "one"}
-                onPick={(v) => setEvery(v === "all")}
-                of={[
-                  { is: "one", says: cut(), n: here1().length },
-                  { is: "all", says: "All", n: said().length },
+              <Segment
+                label={uiText("Which comments")}
+                value={every() ? "all" : "one"}
+                onChange={(v) => setEvery(v === "all")}
+                items={[
+                  { id: "one", label: cut(), count: here1().length },
+                  { id: "all", label: uiText("All"), count: said().length },
                 ]}
               />
             </Show>
-            <ol class="stack">
+            <Comments>
               <For
                 each={listed()}
                 keyed={(n) => n.id}
@@ -1050,12 +1109,12 @@ export function Project(p: {
                 }
               >
                 {(n) => (
-                  <li class="stack">
+                  <li>
                     <Comment
                       who={n().who}
                       text={n().text}
-                      faded={n().answers.length > 0}
-                      lit={n().id === shown()}
+                      done={n().answers.length > 0}
+                      active={n().id === shown()}
                       still={
                         n().picture && (every() || timed(n()) || n().ink)
                           ? its(n().picture!)
@@ -1069,19 +1128,19 @@ export function Project(p: {
                             {called(n().for, all()).length ? (
                               <Names of={called(n().for, all())} all={all()} most={2} />
                             ) : (
-                              <span class="tone">Everything</span>
+                              <Tag>{uiText("Everything")}</Tag>
                             )}
                           </Show>
                         </>
                       }
                       onOpen={() => show(n())}
-                      onMenu={(e) => noteMenu(e, n())}
+                      onContextMenu={(e) => noteMenu(e, n())}
                     >
                       <Show when={!guest()}>
                         <Show when={!answered(n())}>
                           <IconButton
                             icon="reply"
-                            name="Reply"
+                            label={uiText("Reply")}
                             onClick={() => setReply({ to: n().id })}
                           />
                         </Show>
@@ -1089,14 +1148,14 @@ export function Project(p: {
                           <Show when={reopen(n())}>
                             <IconButton
                               icon="undo"
-                              name="Open again"
+                              label={uiText("Open again")}
                               onClick={() => void act(undo(reopen(n())!.id))}
                             />
                           </Show>
                         ) : (
                           <IconButton
                             icon="check"
-                            name="Mark as done"
+                            label={uiText("Mark as done")}
                             onClick={() => void finish(n())}
                           />
                         )}
@@ -1105,12 +1164,12 @@ export function Project(p: {
                     {!guest() && <Answered n={n()} />}
                     <For each={notes().filter((x) => x.re === n().id)} keyed={(x) => x.id}>
                       {(x) => (
-                        <div class="under">
+                        <div class="raea-under">
                           <Comment
                             who={x().who}
                             text={x().text}
-                            faded={x().answers.length > 0}
-                            onMenu={(e) => noteMenu(e, x())}
+                            done={x().answers.length > 0}
+                            onContextMenu={(e) => noteMenu(e, x())}
                           />
                           <Answered n={x()} />
                         </div>
@@ -1120,7 +1179,7 @@ export function Project(p: {
                       <Button
                         kind="ghost"
                         icon="undo"
-                        class="under"
+                        class="raea-under"
                         onClick={() => setReply({ to: n().id, back: true })}
                       >
                         Send back
@@ -1128,14 +1187,13 @@ export function Project(p: {
                     </Show>
                     <Show when={reply()?.to === n().id}>
                       <Say
-                        class="under"
-                        name={reply()!.fix ? "Your comment" : "Reply"}
-                        placeholder={reply()!.back ? "What’s still not right?" : undefined}
-                        does="Send"
-                        value={reply()!.fix}
+                        class="raea-under"
+                        label={reply()!.fix ? uiText("Your comment") : uiText("Reply")}
+                        placeholder={reply()!.back ? uiText("What’s still not right?") : undefined}
+                        start={reply()!.fix}
                         ref={(f) => queueMicrotask(() => f.focus())}
                         onEscape={() => setReply()}
-                        onSay={async (text) => {
+                        onSend={async (text) => {
                           const is = n(),
                             from = is.shown / RATE,
                             more = { from, on: is.on, for: is.for, re: is.re };
@@ -1151,12 +1209,12 @@ export function Project(p: {
                   </li>
                 )}
               </For>
-            </ol>
+            </Comments>
           </section>
         </Show>
       </div>
       <Show when={version() && (!reads() || talk())}>
-        <footer class="columns" aria-label="Review">
+        <footer class="columns" aria-label={uiText("Review")}>
           <Show when={grid()}>
             <div class="sheet across">
               <About />
@@ -1168,32 +1226,31 @@ export function Project(p: {
           <div class="watch across">
             {!grid() && group() && <About />}
             <Show when={!reads() && !live()}>
-              <Button icon="undo" on={sentBack()} onClick={() => speak()}>
-                Needs changes
+              <Button icon="undo" aria-pressed={yes(sentBack())} onClick={() => speak()}>
+                {uiText("Needs changes")}
               </Button>
               <Button
                 icon="check"
                 class="yes"
-                on={approved()}
+                aria-pressed={yes(approved())}
                 onClick={() => void approve(picked())}
               >
                 {approved()
-                  ? "Approved"
+                  ? uiText("Approved")
                   : ready().length > 1
                     ? `Approve ${ready().length}`
-                    : "Approve"}
+                    : uiText("Approve")}
               </Button>
             </Show>
           </div>
           <Show when={talk()}>
             <Say
               class="talk"
-              name={`Comment on ${wide() ? whole() : cut()}`}
-              placeholder="Comment"
-              does="Send"
+              label={`Comment on ${wide() ? whole() : cut()}`}
+              placeholder={uiText("Comment")}
               ref={(f) => (field = f)}
               onText={() => withTime() && player?.pause()}
-              onSay={(text) =>
+              onSend={(text) =>
                 note(text, {
                   from: is() === "report" ? slide() : withTime() ? now() : 0,
                   ...(wide() && { for: group() }),
@@ -1206,8 +1263,10 @@ export function Project(p: {
                       type="button"
                       class={["when", { on: withTime() }]}
                       aria-pressed={yes(withTime())}
-                      data-tip={withTime() ? "Leave the time out" : "Add the time"}
-                      aria-label={withTime() ? "Leave the time out" : "Add the time"}
+                      data-tip={withTime() ? uiText("Leave the time out") : uiText("Add the time")}
+                      aria-label={
+                        withTime() ? uiText("Leave the time out") : uiText("Add the time")
+                      }
                       onClick={() => setClocked(!withTime())}
                     >
                       <Icon name="clock" />
@@ -1219,10 +1278,10 @@ export function Project(p: {
                       Object.keys(group()!).length ? (
                         <Whole />
                       ) : (
-                        <span class="tone">Everything</span>
+                        <Tag>{uiText("Everything")}</Tag>
                       )
                     ) : (
-                      <span class="tone">{is() === "report" ? `Slide ${slide() + 1}` : cut()}</span>
+                      <Tag>{is() === "report" ? `Slide ${slide() + 1}` : cut()}</Tag>
                     )}
                   </span>
                 </>
@@ -1235,20 +1294,20 @@ export function Project(p: {
   );
 }
 /** What puts a project away, or brings it back. */
-export const archive = (space: Space, x: Space["projects"][number]): Item => {
+export const archive = (space: Space, x: Space["projects"][number]): MenuItem => {
   const page = [space.name, x.name, "brief.md"];
   return x.archived
     ? {
-        name: "Put back",
+        label: uiText("Put back"),
         icon: "restore",
-        run: () =>
+        onPick: () =>
           void act(
             set("archived", undefined, ...page),
             "Put back",
             () => void put(page, "archived", "yes"),
           ),
       }
-    : { name: "Archive", icon: "archive", run: () => void away(page, "Archived") };
+    : { label: uiText("Archive"), icon: "archive", onPick: () => void away(page, "Archived") };
 };
 /** When it's wanted. Red once it's late, amber today and tomorrow, and quiet before that. */
 export const pressing = (due?: string) => {
@@ -1260,27 +1319,27 @@ export const dueIn = (due: string) => {
   return n < 0 ? `${many(-n, "day")} late` : `Due ${named(day(due)).replace(/^To/, "to")}`;
 };
 const Due = (p: { due?: string; onDue: (d: string) => void }) => (
-  <Pop
+  <Popover
     button={(id) => (
-      <button
-        type="button"
+      <Button
+        kind="quiet"
+        icon="calendar"
         class={["due", pressing(p.due)]}
         popovertarget={id}
-        aria-label="Due date"
-        data-tip="Due date"
+        aria-label={uiText("Due date")}
+        data-tip={uiText("Due date")}
       >
-        <Icon name="calendar" />
         {p.due && <span>{dueIn(p.due)}</span>}
-      </button>
+      </Button>
     )}
   >
-    <input
+    <Input
       type="date"
-      aria-label="Due date"
+      aria-label={uiText("Due date")}
       value={p.due ?? ""}
-      onChange={(e) => p.onDue(e.currentTarget.value)}
+      onChange={(text) => p.onDue(text)}
     />
-  </Pop>
+  </Popover>
 );
 
 /** What was made, when it isn't a video. */
@@ -1317,14 +1376,14 @@ function Piece(p: {
           <Show when={{ round: round() }} keyed>
             {/* it runs in a page of its own, which can't reach this one */}
             <iframe
-              title="The playable"
+              title={uiText("The playable")}
               src={p.src}
               sandbox="allow-scripts"
               style={{ "aspect-ratio": p.wide }}
             />
           </Show>
           <Button icon="undo" onClick={() => setRound(round() + 1)}>
-            Start over
+            {uiText("Start over")}
           </Button>
         </>
       )}

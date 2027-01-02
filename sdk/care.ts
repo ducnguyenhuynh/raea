@@ -2,6 +2,7 @@
 // glass have the sky to reflect, a sun's shadows reach everything that casts one, and things alike are drawn together. All of
 // it comes from the frame alone, as the frame itself does. The ray tracer has all this by its nature.
 import * as THREE from "three/webgpu";
+import { onPage } from "./model";
 
 /** Meshes before it's worth drawing any together. */
 const MANY = 200;
@@ -47,7 +48,22 @@ const look = (m: any) => {
   );
 };
 
+/** Three.js begins to remember what a shape was as it's drawn a second time, so one that changed after the first was taken for
+ *  unchanged, and its new points never reached the graphics chip. Here it remembers from the first. */
+let minds = false;
+function mind() {
+  if (minds) return;
+  minds = true;
+  const its = (THREE as any).NodeMaterialObserver.prototype,
+    { needsRefresh } = its;
+  its.needsRefresh = function (drawn: any, frame: any) {
+    this.getGeometryData(drawn.geometry);
+    return needsRefresh.call(this, drawn, frame);
+  };
+}
+
 export function care(scene: THREE.Scene) {
+  mind();
   const at = new THREE.Vector3(),
     to = new THREE.Vector3(),
     view = new THREE.Matrix4(),
@@ -117,21 +133,25 @@ export function care(scene: THREE.Scene) {
   const shade = (lights: any[], meshes: THREE.Mesh[], camera: THREE.PerspectiveCamera) => {
     const suns = lights.filter((l) => l.isDirectionalLight && l.castShadow && left(l));
     if (!suns.length) return;
-    const balls: THREE.Sphere[] = [];
+    const balls: THREE.Sphere[] = [],
+      under: THREE.Sphere[] = [];
     let far = 0;
     lens.setFromProjectionMatrix(
       seen.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse),
     );
     camera.getWorldPosition(at);
     for (const m of meshes) {
-      if (!m.castShadow) continue;
+      if (!m.castShadow && !m.receiveShadow) continue;
       if (!m.geometry.boundingSphere) m.geometry.computeBoundingSphere();
-      balls.push(ball.copy(m.geometry.boundingSphere!).applyMatrix4(m.matrixWorld).clone());
+      ball.copy(m.geometry.boundingSphere!).applyMatrix4(m.matrixWorld);
+      if (m.receiveShadow) under.push(ball.clone());
+      if (!m.castShadow) continue;
+      balls.push(ball.clone());
       if (lens.intersectsSphere(ball))
         far = Math.max(far, ball.center.distanceTo(at) + ball.radius);
     }
-    // what's further off than all that's seen casts nothing that is
-    const near = balls.filter((b) => b.center.distanceTo(at) <= far);
+    // what's further off than all that's seen casts nothing that is, unless it's only shadows that are seen
+    const near = far ? balls.filter((b) => b.center.distanceTo(at) <= far) : balls;
     if (!near.length) return;
     for (const l of suns) {
       const { shadow } = l,
@@ -149,6 +169,10 @@ export function care(scene: THREE.Scene) {
         low.min(to.clone().subScalar(b.radius));
         high.max(to.addScalar(b.radius));
       }
+      const floor = Math.min(
+        ...under.map((b) => to.copy(b.center).applyMatrix4(view).z - b.radius),
+        low.z,
+      );
       // it grows by steps and moves by whole dots, or its edges would crawl
       const wide =
         2 ** (Math.ceil(Math.log2(Math.max(high.x - low.x, high.y - low.y, 0.1) * 1.05) * 2) / 2);
@@ -162,7 +186,7 @@ export function care(scene: THREE.Scene) {
         bottom: y - wide / 2,
         top: y + wide / 2,
         near: -high.z - dot,
-        far: -low.z + wide * 4, // for what it falls on
+        far: dot - floor, // as far as what it falls on
       });
       if (plain(l).bias) shadow.normalBias = dot * 1.5;
       c.updateProjectionMatrix();
@@ -219,6 +243,9 @@ export function care(scene: THREE.Scene) {
     }
   };
 
+  // the most that were made anew in a frame, and in how many frames there were about as many
+  let anew = 0,
+    anewAt = 0;
   // the heaviest frame there was, and what made it so
   let worst = { calls: 0, triangles: 0, clear: 0, frame: 0, top: "" };
   const count = (n: number) =>
@@ -266,10 +293,18 @@ export function care(scene: THREE.Scene) {
       const { calls, triangles, clear, frame, top } = worst,
         when = `the heaviest frame, at ${(frame / fps).toFixed(2)} s,`;
       return [
+        anew > 40 &&
+          `${count(anew)} shapes and materials are made anew in ${anewAt > 1 ? "each of many frames" : "a frame"}: geometry={make()} beside a position that moves is made each time it moves. Make each once, outside what moves: const its = make()`,
         calls > 400 &&
           `${when} is ${count(calls)} separate draws${clear > calls / 4 ? `, ${count(clear)} of things that are see-through, which can't be drawn together` : ""}. Things with one shape and one material, whatever their colours, are drawn at once`,
         triangles > 3e6 && `${when} has ${count(triangles)} triangles. ${top.replace(/^m/, "M")}`,
       ].filter((s) => s !== false);
+    },
+    /** What was made anew as a frame was worked out. */
+    made(n: number) {
+      if (n > anew * 2) anewAt = 0;
+      if (n > anew / 2) anewAt++;
+      anew = Math.max(anew, n);
     },
     /** Once everything's in its place, before the frame is drawn. */
     before(info: THREE.WebGPURenderer["info"], camera: THREE.PerspectiveCamera) {
@@ -277,6 +312,12 @@ export function care(scene: THREE.Scene) {
       const lights: any[] = [],
         meshes: any[] = [];
       scene.traverseVisible((o: any) => {
+        // a material a film makes itself is lit and mixed as one that's a tag
+        for (const m of [o.material ?? []].flat())
+          if (!m.outputNode) {
+            m.outputNode = onPage;
+            m.needsUpdate = true;
+          }
         if (o.isLight) lights.push(o);
         else if (o.isMesh && !o.userData.surface && !o.userData.crowd) meshes.push(o);
       });

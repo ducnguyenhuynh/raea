@@ -14,13 +14,9 @@ export {
 } from "./edit/timeline";
 // Solid's own, so one import does
 export { createMemo, createSignal, For, Match, Show, Switch } from "solid-js";
-export { onFrame, onKey, useKey, usePointer } from "./input";
+export { type Chip, onChip, onDraw, onFrame, onKey, useKey, usePointer } from "./input";
 export { grade, lut, type Picture, type Shader } from "./shader";
-export { type Music, music } from "./music";
-/** A song's beats, once it has been heard: `const song = await beats(file)`, then <music src={file} start={song.start} />, and
- *  song.at and song.bars are in seconds of the film. */
-export const beats = (file: string): Promise<{ start: number; at: number[]; bars: number[] }> =>
-  (globalThis as any).raea.beats(file);
+export * from "./audio/index";
 
 export type Film = {
   width: number;
@@ -30,11 +26,19 @@ export type Film = {
   frames?: number;
   /** its 3D drawn by following its light. A number is how many ways light could have come are tried for each dot */
   rays?: boolean | number;
+  /** with rays, what moves is blurred as a camera would have it. A number is how much of each frame the shutter's open for:
+   *  true is 0.5, a film camera's */
+  blur?: boolean | number;
   fonts?: string[];
   lufs?: number /** what it's made in, as "1080x1080" */;
   sizes?: string[];
   view: () => unknown;
+  /** itself again, from code of its own, to be gone through before it's drawn */
+  dry?: Film;
 };
+/** A film as it's written: one font needs no brackets. */
+type Written<F> = Omit<F, "fonts"> & { fonts?: string | string[] };
+const listed = (fonts?: string | string[]) => (fonts ? [fonts].flat() : undefined);
 const sized = () => {
   const size = useFactors().size;
   if (!size) return {};
@@ -55,21 +59,26 @@ export const useFactor = (name: string): Record<string, string> | undefined => {
     ? undefined
     : { ...(globalThis as any).raea?.project?.given?.[name], value };
 };
-/** Who the video is for, by its factor `identity`: whatever their identity.md gives, as `useIdentity()?.logo`. */
-export const useIdentity = (): Record<string, any> | undefined =>
-  (globalThis as any).raea?.project?.identity;
+/** Who the video is for, by its factor `identity`: whatever their identity.md gives, as `useIdentity()?.logo`. Any other
+ *  factor can name one too, so a cast is a matrix: with `who: [mara, joe]`, `useIdentity("who")` is whose turn it is. */
+export const useIdentity = (factor = "identity"): Record<string, any> | undefined => {
+  const p = (globalThis as any).raea?.project;
+  return factor === "identity" ? p?.identity : p?.cast?.[factor];
+};
 /** A film: its size and what's in it. It's as long as the cut, and `tail` seconds more, unless it has `frames` of its own. A
  *  file's default export. */
-export const film = ({ tail = 0, ...f }: Film & { tail?: number }): Film => ({
+export const film = ({ tail = 0, ...f }: Written<Film> & { tail?: number }): Film => ({
   lufs: -14,
   ...f,
+  fonts: listed(f.fonts),
   ...sized(),
   frames: f.frames ?? cutFrames(f.fps ?? 30) + Math.round(tail * (f.fps ?? 30)),
 });
 /** A game: a film with no length, which goes on for as long as it's played. */
-export const game = (g: Omit<Film, "frames" | "lufs">): Film => ({
+export const game = (g: Written<Omit<Film, "frames" | "lufs">>): Film => ({
   fps: 60,
   ...g,
+  fonts: listed(g.fonts),
   ...sized(),
 });
 
@@ -93,9 +102,10 @@ export const ramp = (x: number, a: number, b: number) =>
   Math.min(Math.max((x - a) / (b - a), 0), 1);
 export const clamp = (x: number, low = 0, high = 1) => Math.min(high, Math.max(low, x));
 export const mix = (a: number, b: number, t: number) => a + (b - a) * t;
-export const easeOut = (t: number) => 1 - (1 - Math.min(Math.max(t, 0), 1)) ** 3;
-export const easeInOut = (t: number) =>
-  t < 0.5 ? 4 * t ** 3 : 1 - (2 - 2 * Math.min(t, 1)) ** 3 / 2;
+/** From 0 to 1 as `t` goes from 0 to 1, and still before and after. */
+export const easeIn = (t: number) => clamp(t) ** 3;
+export const easeOut = (t: number) => 1 - (1 - clamp(t)) ** 3;
+export const easeInOut = (t: number) => (t < 0.5 ? easeIn(2 * t) : 1 + easeOut(2 * t - 1)) / 2;
 /** 0 to 1 as a spring goes, `seconds` after it's let go. */
 export function spring(seconds: number, { stiffness = 100, damping = 12, mass = 1 } = {}) {
   if (seconds <= 0) return 0;

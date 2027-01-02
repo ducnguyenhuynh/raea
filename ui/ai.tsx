@@ -1,5 +1,6 @@
 // The agents that do the work, each on a subscription everyone here shares: signing one in, choosing which works, and
 // whether it has been working.
+import { uiText } from "./lang.ts";
 import { createSignal, For, Show } from "solid-js";
 import { here, picture, setUnsigned, signIn, unsigned } from "./api.ts";
 import { go } from "./main.tsx";
@@ -9,14 +10,16 @@ import {
   Button,
   Cat,
   Chip,
-  choices,
   Glow,
   Icon,
   IconButton,
   Listed,
+  menu,
   None,
+  Photo,
   put,
   Row,
+  Rows,
   Say,
   Switch,
   Top,
@@ -61,28 +64,28 @@ function Card(p: { of: string; could?: boolean }) {
           <b>{is().name}</b>
           <small>
             {is().free
-              ? "Free models, no sign-in"
+              ? uiText("Free models, no sign-in")
               : signedIn(p.of)
-                ? here().accounts[p.of] || "Signed in"
+                ? here().accounts[p.of] || uiText("Signed in")
                 : `Your ${is().by} subscription`}
           </small>
         </div>
         <Show when={signedIn(p.of)}>
-          <Chip on={p.of === works()} onPick={() => void put(["workspace.md"], "agent", p.of)}>
-            {p.of === works() ? "In use" : "Use"}
+          <Chip value={p.of === works()} onChange={() => void put(["workspace.md"], "agent", p.of)}>
+            {p.of === works() ? uiText("In use") : uiText("Use")}
           </Chip>
           <Show when={here().admin && !is().free}>
             <IconButton
               icon="more"
-              name="More"
+              label={uiText("More")}
               onClick={(e) =>
-                choices(e, [
+                menu(e, [
                   [
                     {
-                      name: "Sign out",
+                      label: uiText("Sign out"),
                       icon: "close",
                       danger: true,
-                      run: () => {
+                      onPick: () => {
                         setOpen();
                         void act(signIn(p.of, { out: true }), `${is().name} is signed out`);
                       },
@@ -111,17 +114,17 @@ function Card(p: { of: string; could?: boolean }) {
                 Sign in to {is().name}
               </Button>
             ) : (
-              <p>Somebody who runs the workspace signs it in.</p>
+              <p>{uiText("Somebody who runs the workspace signs it in.")}</p>
             )
           }
         >
           {(o) => (
             <ol>
               <li class="across">
-                <a class="solid" href={o().link} target="_blank" rel="noreferrer">
+                <Button href={o().link} target="_blank">
                   Open {is().name}’s page
                   <Icon name="arrow" />
-                </a>
+                </Button>
               </li>
               <li class="across">
                 {o().code ? (
@@ -130,11 +133,11 @@ function Card(p: { of: string; could?: boolean }) {
                   </p>
                 ) : (
                   <Say
-                    name="The code it shows"
-                    placeholder="Paste the code it shows"
-                    does="Sign in"
+                    label={uiText("The code it shows")}
+                    placeholder={uiText("Paste the code it shows")}
+                    words={{ send: uiText("Sign in") }}
                     icon="check"
-                    onSay={(code) => void act(signIn(p.of, { code }), "Signing in")}
+                    onSend={(code) => void act(signIn(p.of, { code }), "Signing in")}
                   />
                 )}
               </li>
@@ -165,7 +168,7 @@ export function Ai() {
       .slice(0, 6);
   return (
     <div class="scroll">
-      <Top title="AI" onBack={() => go("~settings")} />
+      <Top title={uiText("AI")} onBack={() => go("~settings")} />
       <div class="page tiled">
         <div class="agents">
           <For
@@ -182,30 +185,34 @@ export function Ai() {
           </For>
           <For each={here().fetched}>{(a) => <Card of={a} could />}</For>
         </div>
-        <div class="rows">
-          <Switch
+        <Rows>
+          <Row
+            control
             lead={
-              <span class="round">
+              <Photo size={24}>
                 <Icon name={here().paused ? "pause" : "play"} />
-              </span>
+              </Photo>
             }
-            title="Start new work"
-            says={
+            title={uiText("Start new work")}
+            note={
               here().paused
-                ? "Paused. What’s asked for waits."
-                : "Everyone here works on the same sign-in"
+                ? uiText("Paused. What’s asked for waits.")
+                : uiText("Everyone here works on the same sign-in")
             }
-            off={!here().admin}
-            on={!here().paused}
-            onSwitch={(on) => void put(["workspace.md"], "paused", on ? undefined : "yes")}
-          />
-        </div>
-        <Listed title="Lately" of={did()} by={(x) => x.id}>
+          >
+            <Switch
+              disabled={!here().admin}
+              value={!here().paused}
+              onChange={(on) => void put(["workspace.md"], "paused", on ? undefined : "yes")}
+            />
+          </Row>
+        </Rows>
+        <Listed title={uiText("Lately")} of={did()} by={(x) => x.id}>
           {(x) => (
             <Row
               lead={<Cat of={x().project.name} live={x().j.state === "running"} />}
               title={x().project.title}
-              says={x().j.state === "failed" ? x().j.said : STATE[x().j.state]}
+              note={x().j.state === "failed" ? x().j.said : uiText(STATE[x().j.state])}
               onOpen={() => go(x().space.name, x().project.name)}
             >
               <AppLogo of={agent(x().j.args[1]).logo} />

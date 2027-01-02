@@ -17,7 +17,15 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import { basename, dirname, join as path, relative, resolve as full } from "../path.ts";
+import {
+  basename,
+  dirname,
+  projectFile,
+  real,
+  join as path,
+  relative,
+  resolve as full,
+} from "../path.ts";
 import { DatabaseSync } from "node:sqlite";
 import {
   around,
@@ -140,7 +148,9 @@ export function open(file: string, from = dirname(file)) {
       no(`${file} was made by an older raea: move it away and raea add the clips again`);
     else if (v > VERSION) no(`${file} was made by a newer raea: update raea to open it`);
     const id = projectAt(db, space, dir);
-    db.exec("COMMIT");
+    // turns aren't taken in order, so of many writers one may wait long, and who ended has let go. A damaged file can look as
+    // if somebody had it, so it's not for opening one
+    db.exec("COMMIT; PRAGMA busy_timeout = 60000");
     return new Project(db, space, dir, id);
   } catch (e: any) {
     db.close();
@@ -530,12 +540,17 @@ export function* opened(space: string): Generator<[name: string, Project]> {
     }
   }
 }
+/** What an identity can be: who work is for, or who and what is in it. */
+export const KIND = ["brand", "person", "product", "place"] as const;
 export type Identity = { name: string; title: string; about: string } & Record<
   string,
   string | string[]
 >;
-/** Who or what something is for: a brand, a product. It has whatever its identity.md gives it, and a file beside that is
- *  given by its whole path. It's put on work as a factor, `identity=acme`, in any space, and it learns nothing. */
+export const kindOf = (i: Identity): (typeof KIND)[number] =>
+  KIND.find((k) => k === i.kind) ?? "brand";
+/** Who or what something is for or goes by: a brand, a person, a product, a place. It has whatever its identity.md gives
+ *  it, and a file beside that is given by its whole path. It's put on work as a factor, `identity=acme`, in any space, and
+ *  it learns nothing. */
 export function identity(root: string, name: string): Identity | undefined {
   const dir = path(root, "identities", name),
     file = (v: string) => (existsSync(path(dir, v)) ? path(dir, v) : v);
@@ -561,7 +576,7 @@ export const identities = (root: string) =>
 /** What a workspace has written down in a folder of pages: people/sam.md, with a photo beside it, or skills/captions.md,
  *  which every agent that works here is told. */
 export const pages = (root: string, folder: "people" | "skills") =>
-  written(root, folder).map(({ name, title, text, factors, archived }) => ({
+  written(root, folder).map(({ name, title, text, factors, lists, archived }) => ({
     name,
     title,
     text,
@@ -570,6 +585,10 @@ export const pages = (root: string, folder: "people" | "skills") =>
     /** a person's: what they sign in by, and whether they run the workspace */
     email: factors.email,
     role: factors.role,
+    /** whether they make the workspace's own part (clouds/) */
+    builds: /^(yes|true)$/i.test(factors.builds ?? ""),
+    /** the spaces somebody who's a client here is for: they see what they were sent in those, and nothing else */
+    spaces: lists.spaces ?? [],
     /** whether they're written to when something waits for them */
     mail: factors.mail !== "no",
   }));
@@ -1425,9 +1444,14 @@ export class Project {
     );
     return { ...here, seen, word: cut.words.find((w) => w.from <= at && w.to > at), edits };
   }
-  /** The files a scene is made of, as they are now. */
+  /** The files a scene is made of, as they are now, and only those in the project. */
   kept = (names: string[]): Files =>
-    Object.fromEntries(names.map((n) => [relative(this.dir, full(n)), readFileSync(n, "utf8")]));
+    Object.fromEntries(
+      names.flatMap((n) => {
+        const at = projectFile(this.dir, n);
+        return at ? [[relative(real(this.dir), at), readFileSync(at, "utf8")]] : [];
+      }),
+    );
 }
 type Fact = { kind: string; from: number; to: number; text: string; data: object };
 const EYES = ["shot", "person", "thing", "writing", "place"],
@@ -1472,3 +1496,13 @@ export function lineage(cut: Cut, id: number) {
 /** What was done about a note: edits made for it, or words. */
 export const answers = (log: Edit[], note: number, on = standing(log)) =>
   log.filter((e) => e.note === note && on.has(e.id));
+
+/** The film in a project's folder that was changed last, and when that was. */
+export const filmIn = (dir: string) =>
+  readdirSync(dir)
+    .filter(
+      (f) => f.endsWith(".tsx") && /export default film\(/.test(readFileSync(path(dir, f), "utf8")),
+    )
+    .map((file) => ({ file, at: statSync(path(dir, file)).mtimeMs }))
+    .sort((a, b) => b.at - a.at)
+    .at(0);

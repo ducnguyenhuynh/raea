@@ -11,10 +11,12 @@ import { tmpdir } from "node:os";
 import { join, real } from "./path.ts";
 import { fileURLToPath } from "node:url";
 import { models, MODELS } from "../zoo/models.ts";
-import { page as told, pages } from "./edit/project.ts";
+import { page as told, pages, Refused } from "./edit/project.ts";
 import { bucket, keeper, workspacesIn } from "./keep.ts";
+import { kept as keyed, placeOf, type Program, programs } from "./keys.ts";
 import { gate, has, KINDS } from "./outside.ts";
 import { served } from "./player/build.ts";
+import { type Ask, may, screens } from "./screens.ts";
 import { walled } from "./wall.ts";
 
 const CLI = fileURLToPath(new URL("./cli.mjs", import.meta.url)),
@@ -50,8 +52,14 @@ export function strange(req: Request, address?: string) {
     return json({ error: "this only answers its own page" }, 403);
 }
 /** What a workspace's own raea is told of the world outside. The door's own keys stay with it. */
-const TOLD = /^(PATH|LANG|TZ|TMPDIR|SDL_AUDIODRIVER|RAEA_(AT_ONCE|VIDEO_DEVICE))$/;
-type Person = { name: string; admin: boolean /** what they signed in by */; email?: string };
+const TOLD = /^(PATH|LANG|TZ|TMPDIR|SDL_AUDIODRIVER|RAEA_(AT_ONCE|VIDEO_DEVICE|NVIDIA))$/;
+type Person = {
+  name: string;
+  admin: boolean /** what they signed in by */;
+  email?: string;
+  builds?: boolean;
+  client?: boolean;
+};
 
 export function door(
   root: string,
@@ -63,6 +71,9 @@ export function door(
       WORKOS_CLIENT_ID: client,
       WORKOS_API: workos = "https://api.workos.com",
       RAEA_URL: address,
+      // where keys to clients' code come from: clouds/code
+      RAEA_CODE: code,
+      RAEA_CODE_KEY: codeKey,
     } = process.env,
     // on a computer of your own there's nobody to ask
     asks = !!(secret && client),
@@ -118,7 +129,16 @@ export function door(
         admin: true,
         email: by,
       };
-    return them && { name: them.name, admin: them.role === "admin", email: by };
+    return (
+      them && {
+        name: them.name,
+        admin: them.role === "admin",
+        email: by,
+        // somebody who only sees what they're sent
+        client: them.role?.toLowerCase() === "client" || them.spaces.length > 0,
+        builds: them.builds,
+      }
+    );
   };
 
   // whoever has a page here is somebody WorkOS lets in, though it lets nobody sign up. It writes to no one
@@ -138,6 +158,79 @@ export function door(
         if (r?.ok || r?.status === 422 || r?.status === 409) known.add(email);
       }),
     );
+  const workosSays = async (path: string, body: object) => {
+    const r = await fetch(`${workos}/user_management/${path}`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ client_id: client, ...body }),
+      signal: AbortSignal.timeout(20e3),
+    });
+    return (await r.json()) as any;
+  };
+  /** Whose a code is. */
+  async function whose(body: object) {
+    const is = await workosSays("authenticate", body);
+    // somebody in several organizations there has to be in one of them, and which makes no difference here
+    return is.code === "organization_selection_required"
+      ? workosSays("authenticate", {
+          client_secret: secret,
+          grant_type: "urn:workos:oauth:grant-type:organization-selection",
+          pending_authentication_token: is.pending_authentication_token,
+          organization_id: is.organizations[0].id,
+        })
+      : is;
+  }
+  /** Somebody's terminal, which can't be sent to a page and back: it shows them a short code to say yes to in their browser, and asks here
+   * until they have. What it's given is good for the code of the workspaces they build for, and isn't a way in to anything else. */
+  async function terminal(req: Request) {
+    const { code: device } = (await req.json()) as { code?: string };
+    if (!device) {
+      await introduce();
+      const is = await workosSays("authorize/device", {});
+      return is.device_code
+        ? json({
+            code: is.device_code,
+            says: is.user_code,
+            at: is.verification_uri_complete,
+            every: is.interval ?? 5,
+          })
+        : json({ error: "signing in from a terminal isn't answering" }, 502);
+    }
+    const is = await whose({
+      grant_type: "urn:ietf:params:oauth:grant-type:device_code",
+      device_code: device,
+    });
+    const why = is.error ?? is.code;
+    if (why === "authorization_pending" || why === "slow_down") return json({ wait: why }, 202);
+    if (!is.user?.email || is.user.email_verified === false)
+      return json({ error: "that didn't sign you in: try again" }, 403);
+    return json({ hand: seal({ builds: is.user.email.toLowerCase() }, DAYS * 86400) });
+  }
+  /** A key to one workspace's code, for somebody who builds it. Asked each time, so taking them out is the end of it. */
+  async function codeOf(name: string, req: Request) {
+    const by = opened(req.headers.get("authorization")?.replace(/^Bearer /, ""))?.builds as
+      | string
+      | undefined;
+    if (!by) return json({ error: "sign in first" }, 401);
+    const who = names().includes(name) ? within(name, by) : undefined;
+    // who changes one application needs the code it's in
+    if (
+      !who ||
+      (!who.admin && !who.builds && !theirs.list(name).some((s) => may(s, who, "edit"))) ||
+      who.client
+    )
+      return json({ error: `you don't build for ${name}: ask whoever runs it` }, 403);
+    if (!code || !codeKey) return json({ error: "nobody's code is kept here" }, 404);
+    const r = await fetch(code, {
+      method: "POST",
+      headers: { authorization: `Bearer ${codeKey}`, "content-type": "application/json" },
+      // raea's own people begin one where there's none
+      body: JSON.stringify({ of: name, make: staff.includes(by) }),
+      signal: AbortSignal.timeout(20e3),
+    });
+    console.error(`${who.name} has a key to ${name}'s code: ${r.status}`);
+    return json(await r.json(), r.status);
+  }
   /** To WorkOS, and back with whose email it is. */
   async function signIn(url: URL, req: Request) {
     const back = `${address ?? url.origin}/sign-in`,
@@ -161,23 +254,7 @@ export function door(
       );
     }
     if (!way || way.mark !== url.searchParams.get("state")) return leave("/sign-in");
-    const ask = async (body: object) => {
-      const r = await fetch(`${workos}/user_management/authenticate`, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ client_id: client, client_secret: secret, ...body }),
-        signal: AbortSignal.timeout(20e3),
-      });
-      return (await r.json()) as any;
-    };
-    let is = await ask({ grant_type: "authorization_code", code });
-    // somebody in several organizations there has to be in one of them, and which makes no difference here
-    if (is.code === "organization_selection_required")
-      is = await ask({
-        grant_type: "urn:workos:oauth:grant-type:organization-selection",
-        pending_authentication_token: is.pending_authentication_token,
-        organization_id: is.organizations[0].id,
-      });
+    const is = await whose({ grant_type: "authorization_code", code, client_secret: secret });
     if (!is.user?.email || is.user.email_verified === false) {
       console.error(`nobody was signed in: ${is.code ?? is.error ?? "no email"}`);
       return plain("That didn’t sign you in", "Try again", "/sign-in", 403);
@@ -188,6 +265,70 @@ export function door(
       cookie("raea-way", "", 0),
     );
   }
+  const theirs = screens(join(own, "screens")),
+    /** Whether somebody looks after every workspace: on a computer of your own, you do. */
+    runs = (by?: string) => !asks || (!!by && staff.includes(by));
+  /** What's done with applications, from the Admin page or by somebody's agent. raea's own people do anything, in any workspace. Whoever was
+   * asked to change one may put versions of that one there, and live. */
+  async function administer(by: string | undefined, req: Request) {
+    if (asks && !by) return json({ error: "sign in first" }, 401);
+    const all = runs(by),
+      /** the ones they may change */
+      its = (of: string) => {
+        const who = within(of, by);
+        return who ? theirs.list(of).filter((s) => all || may(s, who, "edit")) : [];
+      },
+      no = () => json({ error: "this is for whoever looks after raea" }, 403);
+    try {
+      if (req.method === "POST") {
+        const it = (await req.json()) as Ask,
+          there = names().includes(it.of);
+        if (!all) {
+          if (!there || !["put", "live"].includes(it.do)) return no();
+          if (!its(it.of).some((s) => s.id === it.id)) return no();
+        }
+        if (!there) throw new Refused(`there's no workspace called ${it.of}`);
+        if (it.do === "allow") {
+          const known = new Set(pages(join(root, it.of), "people").map((p) => p.name)),
+            odd = Object.keys(it.people ?? {}).find((p) => !known.has(p));
+          if (odd !== undefined) throw new Refused(`there's nobody called ${odd} there`);
+        }
+        const is = theirs.do(it, within(it.of, by)!.name);
+        console.error(`${by ?? person}: ${it.do} ${it.of}/${it.id}`);
+        return json(is);
+      }
+      const places = names().flatMap((of) => {
+        const screens = its(of);
+        if (!all && !screens.length) return [];
+        const { title, factors } = told(join(root, of, "workspace.md")),
+          files = `/@${encodeURIComponent(of)}/files/`;
+        return {
+          of,
+          title,
+          logo: factors.logo && `${files}${factors.logo}`,
+          screens,
+          people: all
+            ? pages(join(root, of), "people")
+                .filter((p) => !p.archived)
+                .map(({ name, title, email, role, photo, spaces }) => ({
+                  name,
+                  title,
+                  email,
+                  role,
+                  spaces,
+                  photo: photo && `${files}${photo}`,
+                }))
+            : [],
+        };
+      });
+      return all || places.length ? json(places) : no();
+    } catch (e) {
+      if (e instanceof Refused) return json({ error: e.message }, 400);
+      throw e;
+    }
+  }
+  /** Where a workspace's own accounts are kept, and the programs that may ask here for it. */
+  const secrets = (what: "makers" | "programs", of: string) => join(own, what, `${of}.json`);
   const plain = (says: string, does: string, to: string, status: number) =>
     new Response(
       `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>raea</title><style>:root{color-scheme:light dark}body{display:grid;gap:16px;place-content:center;justify-items:center;min-height:90vh;font:15px system-ui;text-align:center}a{color:inherit}</style><b>${says.replace(/[<&]/g, "")}</b><a href="${to}">${does}</a>`,
@@ -212,7 +353,7 @@ export function door(
     // what it asks of others goes by here, where the keys are
     if (!gates.has(name)) {
       const unix = join(at, "door.sock"),
-        fetch = gate(name);
+        fetch = gate(name, secrets("makers", name));
       rmSync(unix, { force: true });
       gates.set(name, Bun.serve({ unix, idleTimeout: 0, maxRequestBodySize: 1e9, fetch } as any));
     }
@@ -220,10 +361,12 @@ export function door(
         change: [folder, home, at, turns],
         see: [MODELS],
         net: true,
+        nvidia: asks ? process.env.RAEA_NVIDIA === "1" : process.env.RAEA_NVIDIA !== "0",
         must: !!asks,
       }),
       child = spawn(first, line, {
-        stdio: ["ignore", "inherit", "inherit"],
+        // the first stays open as long as the door does, so none of them outlives it
+        stdio: ["pipe", "inherit", "inherit"],
         env: {
           ...Object.fromEntries(Object.entries(process.env).filter(([k]) => TOLD.test(k))),
           // on your own computer an agent is signed in already
@@ -247,7 +390,7 @@ export function door(
   // what every one of them reads and none can change. They don't wait for it to be here: only what needs one of them does
   mkdirSync(MODELS, { recursive: true });
   if (asks)
-    void models(process.env.GROQ_API_KEY ? /^parakeet/ : undefined).catch((e) =>
+    void models(process.env.GROQ_API_KEY ? /^(tiny|silero)|tzf/ : undefined).catch((e) =>
       console.error(`some models aren't here: ${e.message}`),
     );
   // once the server that's below has its address
@@ -255,10 +398,23 @@ export function door(
     for (const n of names()) if (!running.has(n)) begin(n);
   });
 
-  async function pass(name: string, who: Person | undefined, req: Request, path: string) {
+  async function pass(
+    name: string,
+    who: Person | undefined,
+    req: Request,
+    path: string,
+    program?: Program,
+  ) {
     const headers = new Headers(req.headers);
-    for (const h of ["cookie", "host", "origin", "accept-encoding", "x-raea-email"])
+    for (const h of [
+      ...["cookie", "host", "origin", "accept-encoding", "authorization"],
+      ...["x-raea-email", "x-raea-program", "x-raea-most"],
+    ])
       headers.delete(h);
+    if (program) {
+      headers.set("x-raea-program", program.name);
+      headers.set("x-raea-most", `${program.most}`);
+    }
     headers.set("x-raea-person", encodeURIComponent(who?.name ?? ""));
     headers.set("x-raea-admin", who?.admin ? "yes" : "no");
     if (who?.email) headers.set("x-raea-email", who.email);
@@ -282,6 +438,9 @@ export function door(
     }
     if (keep && what === "api" && /^(add|render|check|work|step|answer)$/.test(rest[0] ?? ""))
       await keep.back(`${name}/${space}`);
+    // whoever's generated with is one of these, and may have been put away since
+    if (keep && (program || (what === "api" && rest[0] === "work")))
+      await keep.back(`${name}/identities`);
     const r = await fetch(`http://raea/${path}`, {
       unix: running.get(name)!.at,
       method: req.method,
@@ -306,6 +465,40 @@ export function door(
     if (address?.startsWith("https:") && req.headers.get("x-forwarded-proto") === "http")
       return leave(`${new URL(address).origin}${url.pathname}${url.search}`);
     if (asks && url.pathname === "/sign-in") return signIn(url, req);
+    // what somebody's agent reads first. It says nothing that isn't in raea's own repo
+    const says = { "/agents.md": "../clouds/start.md", "/api.md": "../clouds/api.md" }[
+      url.pathname
+    ];
+    if (says)
+      return new Response(
+        readFileSync(new URL(says, import.meta.url), "utf8").replaceAll(
+          "APP",
+          address ?? url.origin,
+        ),
+        { headers: { "content-type": "text/markdown; charset=utf-8" } },
+      );
+    // a client's own program has a key of its own, and nothing but /v1 with it
+    if (url.pathname.startsWith("/v1/")) {
+      const its = placeOf(req),
+        program =
+          its &&
+          names().includes(its.of) &&
+          programs(secrets("programs", its.of), its.of).whose(its.key);
+      return program
+        ? pass(its.of, undefined, req, `${url.pathname.slice(1)}${url.search}`, program)
+        : json({ error: "that isn't a key: one is made in Settings, under Generating" }, 401);
+    }
+    if (url.pathname === "/admin/api")
+      return administer(
+        opened(req.headers.get("authorization")?.replace(/^Bearer /, ""))?.builds ??
+          opened(kept(req, "raea"))?.email,
+        req,
+      );
+    if (asks && req.method === "POST") {
+      if (url.pathname === "/sign-in/code") return terminal(req);
+      const its = /^\/@([a-z][a-z0-9]*)\/code$/.exec(url.pathname);
+      if (its) return codeOf(its[1], req);
+    }
     if (asks && url.pathname === "/sign-out")
       return leave("/sign-in", ...(req.method === "POST" ? [cookie("raea", "", 0)] : []));
     const by = asks ? (opened(kept(req, "raea"))?.email as string | undefined) : undefined,
@@ -337,6 +530,51 @@ export function door(
             "/sign-in",
             403,
           );
+    }
+    if (path === "api/makers" || path === "api/programs") {
+      if (!who.admin) return json({ error: "this is for whoever runs the workspace" }, 403);
+      const what = path === "api/makers" ? "makers" : "programs",
+        at = { file: secrets(what, name), of: name, by: who.name, far: runs(by) };
+      try {
+        return json(await keyed(what, req, at));
+      } catch (e) {
+        if (e instanceof Refused || e instanceof SyntaxError)
+          return json({ error: e.message }, 400);
+        throw e;
+      }
+    }
+    if (path === "api/screens")
+      return json({
+        // whether they've an Admin page
+        runs: runs(by),
+        // where everything here is, for an agent to be told
+        from: address ?? url.origin,
+        of: theirs.list(name).flatMap((s) => {
+          const edits = runs(by) || may(s, who, "edit");
+          return s.live && (edits || may(s, who, "open"))
+            ? [{ id: s.id, title: s.title, icon: s.icon, live: s.live, edits }]
+            : [];
+        }),
+      });
+    const [, id, n] = /^screens\/([a-z][a-z0-9-]*)(?:\/(\d+))?$/.exec(path ?? "") ?? [];
+    if (id) {
+      // one that isn't live is only for whoever makes them
+      const is = theirs.read(name, id),
+        edits = !!is && (runs(by) || may(is, who, "edit")),
+        its =
+          is &&
+          (edits || (!n && may(is, who, "open"))) &&
+          theirs.page(name, id, n ? +n : undefined);
+      return its
+        ? new Response(its, {
+            headers: {
+              "content-type": "text/html; charset=utf-8",
+              "content-security-policy":
+                "sandbox allow-scripts allow-forms allow-popups allow-downloads; frame-ancestors 'self'",
+              "cache-control": "no-store",
+            },
+          })
+        : json({ error: "there’s no such application" }, 404);
     }
     if (path === "api/workspaces")
       return json(

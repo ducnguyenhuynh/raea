@@ -2,19 +2,30 @@
 // space changes, again: only the pieces it shows in are made then. The page is told what the film is as well, and one that
 // can draws it itself, in a frame that holds the film's code in; the pieces are for any that can't.
 import { type ChildProcess, spawn } from "node:child_process";
-import { readdirSync, readFileSync, statSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
-import { basename, dirname, join } from "./path.ts";
+import { filmIn } from "./edit/project.ts";
+import { basename, dirname } from "./path.ts";
 import type { Bundle } from "./player/build.ts";
 import type { Site } from "./player/player.ts";
 
 const CLI = fileURLToPath(new URL("./cli.mjs", import.meta.url));
 /** Frames from one on, up to another, and the name of what they show. */
 export type Piece = { from: number; to: number; name: string };
+/** Something a film is made of, by name, from one frame up to another. */
+export type Bar = { lane: "picture" | "words" | "sound"; name: string; from: number; to: number };
 /** What's told while a video is made: how it's put together, and then each piece and the sound as they're there. */
 export type Told =
-  | { film: { width: number; height: number; fps: number; pieces: Piece[]; sound?: string } }
+  | {
+      film: {
+        width: number;
+        height: number;
+        fps: number;
+        pieces: Piece[];
+        sound?: string;
+        bars: Bar[];
+      };
+    }
   | { there: string };
 /** What a page hears: that there's a film to have, by a number it has to itself (0 is none), how the video is put together, each piece as it's there, and how it ended. */
 export type Heard = Told | { site: number } | { done: true } | { wrong: string } | { none: true };
@@ -29,15 +40,6 @@ type Live = {
   /** the film as it is now, for a page that draws it itself: too much to tell every one of them each time */
   site?: Uint8Array<ArrayBuffer>;
 };
-
-/** The film in a project's folder that was changed last. */
-const sceneIn = (dir: string) =>
-  readdirSync(dir)
-    .filter(
-      (f) => f.endsWith(".tsx") && /export default film\(/.test(readFileSync(join(dir, f), "utf8")),
-    )
-    .map((f) => ({ f, at: statSync(join(dir, f)).mtimeMs }))
-    .sort((a, b) => b.at - a.at)[0]?.f;
 
 /** `site` makes what the page is given of a film, or nothing if it asks for files that aren't the page's to see. */
 export function lives(
@@ -62,7 +64,7 @@ export function lives(
         l.said.push(what);
         for (const page of l.pages) page(what);
       },
-      scene = sceneIn(l.dir);
+      scene = filmIn(l.dir)?.file;
     if (!scene) return tell({ none: true });
     const child = spawn(
       process.execPath,

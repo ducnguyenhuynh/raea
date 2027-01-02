@@ -1,5 +1,6 @@
 // A space's files: folders first, then what's in them. Footage can be searched by what's said in it, and what's picked goes
 // into a new project.
+import { uiText } from "./lang.ts";
 import type { JSX } from "@solidjs/web";
 import { createMemo, createSignal, For, Loading, Show } from "solid-js";
 import type { Folder } from "../sdk/apps.ts";
@@ -29,17 +30,21 @@ import { go } from "./main.tsx";
 import { carry } from "./new.tsx";
 import type { Picked } from "../sdk/edit/form.ts";
 import {
-  None,
   act,
   AppLogo,
   Button,
+  Card,
+  Cards,
   clock,
-  Find,
+  Dialog,
+  Dropzone,
+  FileButton,
   Icon,
   IconButton,
+  None,
   Row,
-  Sheet,
-  yes,
+  Rows,
+  Search,
 } from "./parts.tsx";
 import { ByLink } from "./share.tsx";
 import { Head } from "./space.tsx";
@@ -199,10 +204,15 @@ function Shelf(p: {
     <>
       <div class="bar across">
         <Show when={at() && at() !== p.at}>
-          <IconButton icon="back" name="All of them" onClick={() => setAt(p.at)} />
+          <IconButton icon="back" label={uiText("All of them")} onClick={() => setAt(p.at)} />
           <h2>{at()}</h2>
         </Show>
-        <Find name="Search files" placeholder="By name, or by what’s said and seen" onText={setQ} />
+        <Search
+          label={uiText("Search files")}
+          placeholder={uiText("By name, or by what’s said and seen")}
+          value={q()}
+          onChange={setQ}
+        />
         <Show when={(at() || q().trim()) && shown().length > 1}>
           <Button
             kind="ghost"
@@ -230,7 +240,7 @@ function Shelf(p: {
               <Row
                 lead={from(f)?.app ? <AppLogo of={from(f)!.app} /> : <Icon name="folder" />}
                 title={f}
-                says={
+                note={
                   from(f)?.wrong ? (
                     <span class="wrong">Couldn’t be looked at</span>
                   ) : (
@@ -246,7 +256,7 @@ function Shelf(p: {
           </For>
         </div>
       </Show>
-      <div class="files">
+      <Cards class="files">
         <For
           each={shown()}
           keyed={(i) => i.id}
@@ -263,42 +273,27 @@ function Shelf(p: {
           }
         >
           {(i) => (
-            <div class={{ on: p.picks.includes(i().id) }}>
-              <button
-                type="button"
-                aria-pressed={p.onOpen ? undefined : yes(p.picks.includes(i().id))}
-                onClick={() => (p.picks.length || !p.onOpen ? flip(i().id) : p.onOpen(i().id))}
-              >
-                <span class="middle sunk">
-                  {i().pic ? (
-                    <img
-                      src={i().pic}
-                      alt=""
-                      class={{ whole: i().folder === "Brand" || /\.svg$/i.test(i().name) }}
-                    />
-                  ) : (
-                    (i().text ?? <Icon name="file" />)
-                  )}
-                  {!!i().length && <small>{clock(i().length!)}</small>}
-                </span>
-                {i().name}
-              </button>
-              <button
-                type="button"
-                class="tick middle"
-                role="checkbox"
-                aria-checked={yes(p.picks.includes(i().id))}
-                aria-label={`Pick ${i().name}`}
-                onClick={() => flip(i().id)}
-              >
-                <span class="middle">
-                  <Icon name="check" />
-                </span>
-              </button>
-            </div>
+            <Card
+              kind="tall"
+              title={i().name}
+              value={p.picks.includes(i().id)}
+              onChange={() => flip(i().id)}
+              onOpen={p.onOpen && (() => (p.picks.length ? flip(i().id) : p.onOpen!(i().id)))}
+            >
+              {i().pic ? (
+                <img
+                  src={i().pic}
+                  alt=""
+                  class={{ whole: i().folder === "Brand" || /\.svg$/i.test(i().name) }}
+                />
+              ) : (
+                (i().text ?? <Icon name="file" />)
+              )}
+              {!!i().length && <small>{clock(i().length!)}</small>}
+            </Card>
           )}
         </For>
-      </div>
+      </Cards>
     </>
   );
 }
@@ -306,14 +301,14 @@ function Shelf(p: {
 export const Picker = (p: Choosing & { onClose: () => void }) => {
   const name = p.briefs ? "Earlier briefs" : "Choose from this space";
   return (
-    <Sheet name={name} class="wide" onClose={p.onClose}>
+    <Dialog label={name} wide onClose={p.onClose}>
       <div class="choose stack">
         <h2>{name}</h2>
         <Loading fallback={<p class="line">Getting what’s here</p>}>
           <Choices {...p} />
         </Loading>
       </div>
-    </Sheet>
+    </Dialog>
   );
 };
 type Choosing = {
@@ -335,7 +330,7 @@ function Choices(p: Choosing & { onClose: () => void }) {
       <footer>
         <Button
           kind="main"
-          off={!n() && !p.had.length}
+          disabled={!n() && !p.had.length}
           onClick={() => {
             const all = is().items;
             p.onPick([
@@ -350,7 +345,7 @@ function Choices(p: Choosing & { onClose: () => void }) {
             ? `Use ${many(n(), chosen().every((i) => i.brief) ? "brief" : "file")}`
             : p.had.length
               ? "Use none"
-              : "Use"}
+              : uiText("Use")}
         </Button>
       </footer>
     </>
@@ -359,7 +354,6 @@ function Choices(p: Choosing & { onClose: () => void }) {
 export function Files(p: { space: Space }) {
   const [picks, setPicks] = createSignal<string[]>([]),
     [open, setOpen] = createSignal<string>(),
-    [over, setOver] = createSignal(false),
     [sending, setSending] = createSignal(0),
     is = kept(() => p.space),
     use = (ids: string[]) => {
@@ -378,33 +372,20 @@ export function Files(p: { space: Space }) {
   const links = (l: string[]) => set("folders", listed(l), p.space.name, "space.md"),
     look = (link: string) => apps("sync", { space: p.space.name, link });
   return (
-    <div
-      class={["scroll", { dropping: over() }]}
-      onDragOver={(e) => {
-        e.preventDefault();
-        setOver(true);
-      }}
-      onDragLeave={() => setOver(false)}
-      onDrop={(e) => {
-        e.preventDefault();
-        setOver(false);
-        void add([...e.dataTransfer!.files]);
-      }}
-    >
+    <Dropzone class="scroll" onFiles={(l) => void add(l)}>
       <Head space={p.space} tab="~assets">
         <Show
           when={picks().length}
           fallback={
-            <label class="main">
-              <Icon name="plus" />
-              Add
-              <input
-                type="file"
-                multiple
-                aria-label="Add files"
-                onChange={(e) => void add([...e.currentTarget.files!])}
-              />
-            </label>
+            <FileButton
+              kind="main"
+              icon="plus"
+              label={uiText("Add files")}
+              multiple
+              onFiles={(l) => void add(l)}
+            >
+              {uiText("Add")}
+            </FileButton>
           }
         >
           <Button kind="ghost" onClick={() => setPicks([])}>
@@ -434,20 +415,22 @@ export function Files(p: { space: Space }) {
           onPicks={setPicks}
           onOpen={setOpen}
           linked={(l) => (
-            <div class="rows">
+            <Rows>
               <Row
                 lead={<AppLogo of={l.app} />}
                 title={l.wrong ? <span class="wrong">{l.wrong}</span> : "Kept up with by itself"}
-                says={
+                note={
                   l.when
                     ? `Looked at ${seenAt(l.when)}. raea looks every 15 minutes, and what’s taken out there stays here.`
                     : "Looking for the first time"
                 }
               >
-                <Button onClick={() => void act(look(l.link), "Looked again")}>Look now</Button>
+                <Button onClick={() => void act(look(l.link), "Looked again")}>
+                  {uiText("Look now")}
+                </Button>
                 <IconButton
                   icon="close"
-                  name="Stop keeping up with it"
+                  label={uiText("Stop keeping up with it")}
                   onClick={() => {
                     const was = p.space.lists.folders ?? [];
                     void act(
@@ -458,7 +441,7 @@ export function Files(p: { space: Space }) {
                   }}
                 />
               </Row>
-            </div>
+            </Rows>
           )}
         >
           <Show when={here().apps}>
@@ -479,7 +462,7 @@ export function Files(p: { space: Space }) {
           <Show
             when={i().clip}
             fallback={
-              <Sheet name={i().name} onClose={() => setOpen()}>
+              <Dialog label={i().name} onClose={() => setOpen()}>
                 <div class="seen">
                   <h2>{i().name}</h2>
                   {i().src ? (
@@ -488,23 +471,23 @@ export function Files(p: { space: Space }) {
                     ) : FILM.test(i().src!) ? (
                       <video src={i().src} poster={i().pic} controls playsinline />
                     ) : (
-                      <a class="solid" href={i().src} download={i().name}>
+                      <Button href={i().src} download={i().name}>
                         <Icon name="download" />
-                        Download
-                      </a>
+                        {uiText("Download")}
+                      </Button>
                     )
                   ) : (
                     <p>{i().text}</p>
                   )}
                 </div>
-              </Sheet>
+              </Dialog>
             }
           >
             <Clip space={p.space.name} clip={i().clip!} onClose={() => setOpen()} />
           </Show>
         )}
       </Show>
-    </div>
+    </Dropzone>
   );
 }
 
@@ -519,7 +502,7 @@ export function Clip(p: { space: string; clip: Said; from?: number; onClose: () 
   let video!: HTMLVideoElement;
   const [now, setNow] = createSignal((p.from ?? 0) / RATE);
   return (
-    <Sheet name={p.clip.name} class="wide" onClose={p.onClose}>
+    <Dialog label={p.clip.name} wide onClose={p.onClose}>
       <div class="clip wraps">
         {p.clip.file ? (
           <video
@@ -529,10 +512,10 @@ export function Clip(p: { space: string; clip: Said; from?: number; onClose: () 
             onTimeUpdate={() => setNow(video.currentTime)}
           />
         ) : (
-          <p>This clip is somewhere the page can't reach.</p>
+          <p>{uiText("This clip is somewhere the page can't reach.")}</p>
         )}
         <p>
-          <For each={p.clip.words} fallback="Nothing is said in it.">
+          <For each={p.clip.words} fallback={uiText("Nothing is said in it.")}>
             {(w, i) => (
               <>
                 {i() > 0 && w.voice !== p.clip.words[i() - 1].voice && <br />}
@@ -551,6 +534,6 @@ export function Clip(p: { space: string; clip: Said; from?: number; onClose: () 
           </For>
         </p>
       </div>
-    </Sheet>
+    </Dialog>
   );
 }

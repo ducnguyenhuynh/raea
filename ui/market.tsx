@@ -1,11 +1,12 @@
 // Every app raea can be connected to, as somewhere to look around: what's connected first, then what's used most. An app is
 // connected once, by whoever runs the workspace, and then any step or start here can use it.
+import { uiText } from "./lang.ts";
 import { createMemo, createSignal, For, Loading, Show } from "solid-js";
 import type { App } from "../sdk/market.ts";
 import { apps, here } from "./api.ts";
 import { many } from "./arrange.ts";
 import { go } from "./main.tsx";
-import { act, AppLogo, Button, Chip, choices, Find, Icon, None, Part, Top } from "./parts.tsx";
+import { act, AppLogo, Button, Chip, Icon, menu, None, Search, Section, Top } from "./parts.tsx";
 
 /** The menu of what's connected, for a step or a start to use, and the way to connect more. */
 export const appsFor = (
@@ -13,10 +14,20 @@ export const appsFor = (
   offered: { id: string; name: string }[],
   pick: (id: string) => void,
 ) =>
-  choices(e, [
-    offered.map((a) => ({ name: a.name, app: a.id, run: () => pick(a.id) })),
+  menu(e, [
+    offered.map((a) => ({
+      label: a.name,
+      lead: () => <AppLogo of={a.id} />,
+      onPick: () => pick(a.id),
+    })),
     here().apps
-      ? [{ name: "Connect another app", icon: "plus", run: () => go("~settings", "apps") }]
+      ? [
+          {
+            label: uiText("Connect another app"),
+            icon: "plus",
+            onPick: () => go("~settings", "apps"),
+          },
+        ]
       : [],
   ]);
 
@@ -36,15 +47,15 @@ const Card = (p: { of: App }) => {
           class="versions"
           disabled={!here().admin}
           onClick={(e) =>
-            choices(
+            menu(
               e,
               [
                 [
                   {
-                    name: "Disconnect",
+                    label: uiText("Disconnect"),
                     icon: "close",
                     danger: true,
-                    run: () =>
+                    onPick: () =>
                       void act(apps("forget", { app: p.of.id }), `${p.of.name} is disconnected`),
                   },
                 ],
@@ -58,10 +69,10 @@ const Card = (p: { of: App }) => {
         </button>
       ) : !p.of.soon ? (
         <Show when={here().admin}>
-          <Button onClick={() => connect(p.of.id)}>Connect</Button>
+          <Button onClick={() => connect(p.of.id)}>{uiText("Connect")}</Button>
         </Show>
       ) : (
-        <small>Soon</small>
+        <small>{uiText("Soon")}</small>
       )}
       <b>{p.of.name}</b>
       <p class="line">{p.of.says}</p>
@@ -122,28 +133,29 @@ export function Market() {
     });
   return (
     <div class="scroll">
-      <Top title="Apps" onBack={() => go("~settings")} />
+      <Top title={uiText("Apps")} onBack={() => go("~settings")} />
       <div class="page market">
-        <Loading fallback={<p class="line">Getting the list</p>}>
+        <Loading fallback={<p class="line">{uiText("Getting the list")}</p>}>
           <div class="bar across">
-            <Find
-              name="Search apps"
+            <Search
+              value={q()}
+              label={uiText("Search apps")}
               placeholder={`Search ${listed().length.toLocaleString()} apps`}
-              onText={(t) => {
+              onChange={(t) => {
                 setQ(t);
                 setMost(FIRST);
               }}
             />
           </div>
           <div class="chips">
-            <Chip on={!group()} onPick={() => from()}>
-              All
+            <Chip value={!group()} onChange={() => from()}>
+              {uiText("All")}
             </Chip>
             <For each={groups()}>
               {(g) => (
                 <Chip
-                  on={group() === g.name}
-                  onPick={() => from(group() === g.name ? undefined : g.name)}
+                  value={group() === g.name}
+                  onChange={() => from(group() === g.name ? undefined : g.name)}
                 >
                   {g.name}
                 </Chip>
@@ -155,16 +167,16 @@ export function Market() {
             fallback={
               <For each={shelves().filter((x) => x.has.length)}>
                 {(x) => (
-                  <Part title={x.name}>
+                  <Section title={x.name}>
                     <div class="apps">
                       <For each={x.has}>{(a) => <Card of={a} />}</For>
                     </div>
                     <Show when={x.count > x.has.length}>
                       <Button kind="ghost" onClick={() => from(x.name)}>
-                        All {x.count.toLocaleString()}
+                        {uiText("All")} {x.count.toLocaleString()}
                       </Button>
                     </Show>
-                  </Part>
+                  </Section>
                 )}
               </For>
             }

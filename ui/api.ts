@@ -1,5 +1,6 @@
 // What the page asks of raea serve: the same commands anyone types, and the files. What it shows is read again whenever a
 // space changes, whoever changed it.
+import type { Page as OwnPage } from "../clouds/part/rows.ts";
 import { createMemo, createSignal, untrack } from "solid-js";
 import type { Answers, Logged, Noted } from "../sdk/edit/commands.ts";
 import type { Identity } from "../sdk/edit/project.ts";
@@ -39,6 +40,8 @@ export type Written = {
   /** a person's: what they sign in by, and `admin` if they run the workspace */
   email?: string;
   role?: string;
+  /** a client's: the spaces they see what they were sent in */
+  spaces?: string[];
   /** whether they're written to when something waits for them */
   mail?: boolean;
   archived?: boolean;
@@ -47,10 +50,24 @@ export type Workspace = Flow & {
   name: string;
   /** every one there is here, if there's more than this */
   workspaces: { at: string; name: string; logo?: string; here: boolean }[];
+  /** the applications made for this workspace, and whether whoever's here looks after every workspace */
+  screens: {
+    runs?: boolean;
+    from?: string;
+    of: {
+      id: string;
+      title: string;
+      icon: string;
+      live: number /** whether they may change it */;
+      edits: boolean;
+    }[];
+  };
   logo?: string;
   person: string;
   /** whoever something was made for, who has a link to that and nothing else */
   guest?: boolean;
+  /** or signed in, and has every project they were sent */
+  signed?: boolean;
   /** whether they run the workspace */
   admin: boolean;
   /** what they signed in by, where people do */
@@ -83,6 +100,8 @@ export type Workspace = Flow & {
   /** what raea has of its own for a step to use, and what generating came to this month */
   own: { id: string; name: string }[];
   generated: number;
+  /** the same, on accounts of the workspace's own */
+  yours: number;
   /** whether raea can write to somebody by itself */
   mails: boolean;
   spaces: Space[];
@@ -99,7 +118,7 @@ export const RATE = 48000;
 
 /** Where this workspace is: / by itself, or /@name/ beside others. */
 export const HOME = location.pathname;
-const answer = async (r: Response) => {
+export const answer = async (r: Response) => {
   // their time here is up, or somebody took them out
   if (r.status === 401) location.reload();
   const is = await r.json();
@@ -111,12 +130,12 @@ const post = (to: string, body?: object, more: RequestInit = {}) =>
   fetch(`${HOME}api/${to}`, { method: "POST", body: body && JSON.stringify(body), ...more });
 export const workspace = async (): Promise<Workspace> => {
   // the door knows which others there are, where there is one
-  const [is, workspaces] = await Promise.all(
-    ["api", "api/workspaces"].map((f) =>
+  const [is, workspaces, screens] = await Promise.all(
+    ["api", "api/workspaces", "api/screens"].map((f) =>
       surely((signal) => fetch(`${HOME}${f}`, { signal }).then(answer)),
     ),
   );
-  return { ...is, workspaces };
+  return { ...is, workspaces, screens };
 };
 /** What's read from the server. When it's read again, what there was stays until the new is here, so nothing goes blank
  *  meanwhile. What it's `of` is another thing altogether, such as another space, and is waited for. */
@@ -160,6 +179,10 @@ export const phone = (what: string, body?: object) =>
   fetch(`${HOME}api/phone/${what}`, body && { method: "POST", body: JSON.stringify(body) }).then(
     answer,
   );
+/** What only this workspace has in Settings, and one thing there changed or pressed. */
+export const own = (): Promise<{ settings: OwnPage[] }> => fetch(`${HOME}api/own`).then(answer);
+export const choose = (is: { at: string; name: string; value: string | boolean }) =>
+  post("own", is).then(answer);
 export const SCREEN = `${HOME}api/phone/see`;
 /** What's behind a link to an app, and what else is asked of the ones that are connected. */
 export const apps = <T = unknown>(
@@ -272,7 +295,9 @@ export const settled = () =>
     Promise.allSettled([...read.values()].map((x) => x.is)),
   );
 export const file = (...parts: string[]) =>
-  `${HOME}files/${parts
+  // in another workspace, when that's said first: /@oak/
+  `${parts[0].startsWith("/@") ? parts[0] : HOME}files/${parts
+    .filter((p) => !p.startsWith("/@"))
     .flatMap((p) => p.split("/"))
     .map(encodeURIComponent)
     .join("/")}`;
@@ -422,7 +447,7 @@ export const load = (spaces: Space[]): Promise<Loaded[]> =>
           space,
           project,
           // numbered as they're read: along each row of the matrix, and down
-          videos: arrange(videos, { off: [], hidden: {} }).cells.flatMap((c) => c.videos),
+          videos: arrange(videos).cells.flatMap((c) => c.items),
           notes: "notes" in said ? said.notes : [],
           log,
           stage,

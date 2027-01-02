@@ -1,6 +1,7 @@
 // A report as it's shown: a deck, a finding to a slide, with the posts and videos it's about beside what's said of them. An
 // idea, a pattern and a reference are there to be decided on, and at its end is what was picked and all that was found. The
 // posts are the ones that were looked up, so their pictures and numbers are theirs and not the writer's.
+import { uiText } from "./lang.ts";
 import type { JSX } from "@solidjs/web";
 import { createEffect, createMemo, For, onCleanup, Show } from "solid-js";
 import { compared, type Does, type Research } from "../sdk/edit/learned.ts";
@@ -21,7 +22,7 @@ import { Chart, Large } from "./evidence.tsx";
 import { type Kind, KINDS, Star, stars } from "./kinds.tsx";
 import { go } from "./main.tsx";
 import { suggest } from "./new.tsx";
-import { Button, Icon, IconButton, Words } from "./parts.tsx";
+import { Bars, Button, Icon, IconButton, Tag, Words } from "./parts.tsx";
 import {
   better,
   everyone,
@@ -102,9 +103,9 @@ export function Report(p: {
       here().guest || ours()
         ? []
         : [
-            ...(asked().length ? [{ title: "Your picks", end: "picks" as const }] : []),
+            ...(asked().length ? [{ title: uiText("Your picks"), end: "picks" as const }] : []),
             ...(all().length || p.review
-              ? [{ title: "Everything it found", end: "found" as const }]
+              ? [{ title: uiText("Everything it found"), end: "found" as const }]
               : []),
           ],
     cards = createMemo((): (Slide | End)[] => [...written(), ...ends()]),
@@ -360,16 +361,16 @@ export function Report(p: {
       return <Stat of={named(m.of)} by={m.by} onOpen={() => show(named(m.of))} />;
     const its = all().filter((r) => r.factors[m.name] === m.value);
     return (
-      <button
-        type="button"
-        class={["tone", "factor", tone(axes(all()), m.name)]}
+      <Tag
+        class="factor"
+        tone={tone(axes(all()), m.name)}
         data-tip={`${spoken(m.name)} · ${many(its.length, "post")}`}
         disabled={!its.length}
         onClick={() => show(its.sort(better))}
       >
         {spoken(m.value)}
         {known().proposed.meanings[m.name]?.[m.value] && <small>New</small>}
-      </button>
+      </Tag>
     );
   };
   const Text = (x: { of: string | Block[] }): JSX.Element => (
@@ -441,7 +442,7 @@ export function Report(p: {
     <div>
       <div class="tells stack">
         <div class="words">
-          <h2>Your picks</h2>
+          <h2>{uiText("Your picks")}</h2>
           <p>raea looks for more like what you star, and won’t suggest what isn’t for you again.</p>
         </div>
       </div>
@@ -475,7 +476,7 @@ export function Report(p: {
                     go(p.space.name, "~new", "~ideate");
                   }}
                 >
-                  Ideate
+                  {uiText("Ideate")}
                 </Button>
               </Show>
               <Star space={p.space} known={known()} is={x().is} what={x().what} decide />
@@ -517,17 +518,22 @@ export function Report(p: {
         </For>
       </div>
       <footer>
-        <IconButton icon="prev" name="Previous slide" off={p.at < 1} onClick={() => to(p.at - 1)} />
+        <IconButton
+          icon="prev"
+          label={uiText("Previous slide")}
+          disabled={p.at < 1}
+          onClick={() => to(p.at - 1)}
+        />
         <IconButton
           icon="next"
-          name="Next slide"
-          off={p.at >= cards().length - 1}
+          label={uiText("Next slide")}
+          disabled={p.at >= cards().length - 1}
           onClick={() => to(p.at + 1)}
         />
         <small>
           {p.at + 1} of {cards().length}
         </small>
-        <nav aria-label="Slides" ref={(e) => (strip = e)}>
+        <nav aria-label={uiText("Slides")} ref={(e) => (strip = e)}>
           <For each={cards()}>
             {(s, i) => {
               const ask = "end" in s ? undefined : asks(s);
@@ -557,7 +563,7 @@ export function Report(p: {
         </nav>
         <IconButton
           icon="whole"
-          name="Full screen"
+          label={uiText("Full screen")}
           onClick={() =>
             void (document.fullscreenElement
               ? document.exitFullscreen()
@@ -589,36 +595,40 @@ function Compare(p: {
         .slice(0, 3);
   return (
     <Show when={rows().length}>
-      <figure class={["compare stack", tone(axes(p.all), p.by)]}>
+      <figure class="compare stack" data-tone={tone(axes(p.all), p.by)}>
         <h3>{spoken(p.by)}</h3>
-        <For each={rows()}>
-          {(x) => (
-            <div class={{ dim: few(x) }}>
-              <span>{spoken(x.value)}</span>
-              <span class="far">
-                <i style={{ width: `${far(x.times) * 100}%` }} />
-              </span>
-              <b>{x.times < 10 ? x.times.toFixed(1) : Math.round(x.times)}×</b>
-              <small>
+        <Bars
+          full={1}
+          items={rows().map((x) => ({
+            id: x.value,
+            label: spoken(x.value),
+            value: far(x.times),
+            says: <>{x.times < 10 ? x.times.toFixed(1) : Math.round(x.times)}×</>,
+            note: (
+              <>
                 {many(x.posts, "post")}, {many(x.who, "brand")}
-              </small>
-              <span class="few">
-                <For each={best(x.value)}>
-                  {(r) => (
-                    <button
-                      type="button"
-                      aria-label={r.who}
-                      data-tip={r.says ?? r.who}
-                      onClick={() => p.onOpen(best(x.value), r)}
-                    >
-                      <Pic of={r} />
-                    </button>
-                  )}
-                </For>
-              </span>
-            </div>
+              </>
+            ),
+            dim: few(x),
+          }))}
+        >
+          {(x) => (
+            <span class="few">
+              <For each={best(x.id)}>
+                {(r) => (
+                  <button
+                    type="button"
+                    aria-label={r.who}
+                    data-tip={r.says ?? r.who}
+                    onClick={() => p.onOpen(best(x.id), r)}
+                  >
+                    <Pic of={r} />
+                  </button>
+                )}
+              </For>
+            </span>
           )}
-        </For>
+        </Bars>
         <figcaption>How its middle post did, against each account’s own usual</figcaption>
       </figure>
     </Show>

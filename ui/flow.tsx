@@ -1,6 +1,7 @@
 // The workspace's engine, drawn: what can be asked for, and the workflow each goes through to being done. Press a part to read it, and
 // change it by hand or by saying what should be different.
-import { createEffect, createMemo, createSignal, For, onSettled, onCleanup, Show } from "solid-js";
+import { uiText } from "./lang.ts";
+import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
 import type { Product, Step } from "../sdk/edit/steps.ts";
 import type { Question } from "../sdk/edit/form.ts";
 import {
@@ -26,31 +27,34 @@ import { go, logo } from "./main.tsx";
 import { appsFor } from "./market.tsx";
 import {
   act,
+  AppLogo,
   away,
   Button,
+  Canvas,
   Cat,
-  choices,
+  Chip,
   Face,
   Field,
-  Fill,
-  Held,
   Icon,
   IconButton,
   type IconName,
-  type Item,
+  Input,
+  Listed,
+  Logo,
+  menu,
+  type MenuItem,
   None,
   onKeys,
-  Part,
   person,
+  Photo,
   Row,
-  AppLogo,
-  Chip,
-  Listed,
-  put as putIn,
+  Rows,
   Say,
+  Section,
   Switch,
   Top,
   Words,
+  put as putIn,
 } from "./parts.tsx";
 import { Look } from "./subject.tsx";
 import { Lead, One, says, Starts } from "./starts.tsx";
@@ -80,9 +84,9 @@ export const Whose = (p: { step: Step }) => (
   <Show
     when={!["client", "send", "raea"].includes(p.step.by)}
     fallback={
-      <span class="face">
+      <Photo>
         <Icon name={p.step.by === "send" ? "send" : p.step.by === "client" ? "eye" : "start"} />
-      </span>
+      </Photo>
     }
   >
     <Face who={p.step.by} />
@@ -178,7 +182,7 @@ export function Engine(p: { fresh?: boolean }) {
   });
   return (
     <div class="flow">
-      <Top title="Engine">
+      <Top title={uiText("Engine")}>
         <Button
           icon="plus"
           onClick={() =>
@@ -195,14 +199,17 @@ export function Engine(p: { fresh?: boolean }) {
       </Top>
       {flow().products.length ? (
         <Canvas
-          w={drawn().w}
-          h={drawn().h}
-          at={at()}
-          pointing={pointing()}
-          onPart={flip}
-          onBox={(x0, y0, x1, y1) => {
+          width={drawn().w}
+          height={drawn().h}
+          // the top, what's said at the bottom, and what's open beside it
+          clear={{ top: 72, bottom: 104, right: at() && innerWidth >= 1024 ? 416 : 0 }}
+          at={at()?.x}
+          picking={pointing()}
+          onPick={flip}
+          onBox={({ x, y, width, height }) => {
             const l = drawn().spots.filter(
-              (s) => s.x + s.w / 2 > x0 && s.x - s.w / 2 < x1 && s.y + s.h > y0 && s.y < y1,
+              (s) =>
+                s.x + s.w / 2 > x && s.x - s.w / 2 < x + width && s.y + s.h > y && s.y < y + height,
             );
             setPicks((had) => [...new Set([...had, ...l.map((s) => s.id)])]);
           }}
@@ -353,12 +360,12 @@ export function Engine(p: { fresh?: boolean }) {
               <Show when={!start() && (s().product ?? s().step)}>
                 <IconButton
                   icon={edit() ? "check" : "pencil"}
-                  name={edit() ? "Done" : "Change it"}
-                  on={edit()}
+                  label={edit() ? uiText("Done") : "Change it"}
+                  value={edit()}
                   onClick={() => setEdit(!edit())}
                 />
               </Show>
-              <IconButton icon="close" name="Close" onClick={() => setOpen()} />
+              <IconButton icon="close" label={uiText("Close")} onClick={() => setOpen()} />
             </span>
             <Show when={!start() && s().product}>
               {(p) => (
@@ -395,25 +402,33 @@ export function Engine(p: { fresh?: boolean }) {
             <Cat of="workflow" live={busy(job())} />
             <span>{lately(job()) || "Reading it"}</span>
             {busy(job()) && (
-              <IconButton icon="stop" name="Stop" onClick={() => void act(stop(job()!.id))} />
+              <IconButton
+                icon="stop"
+                label={uiText("Stop")}
+                onClick={() => void act(stop(job()!.id))}
+              />
             )}
           </p>
         </Show>
         <Show when={parts().length}>
           <div class="chips">
             <For each={parts()} keyed={(x) => x.id}>
-              {(x) => <Held name={x().says} onOut={() => flip(x().id)} />}
+              {(x) => (
+                <Chip words={{ remove: `Leave out ${x().says}` }} onRemove={() => flip(x().id)}>
+                  <span>{x().says}</span>
+                </Chip>
+              )}
             </For>
           </div>
         </Show>
         <Say
-          name="Say what should change"
+          label={uiText("Say what should change")}
           lead={
             <Show when={flow().products.length}>
               <IconButton
                 icon="point"
-                name={pointing() ? "Stop pointing" : "Point at what you mean"}
-                on={pointing()}
+                label={pointing() ? "Stop pointing" : "Point at what you mean"}
+                value={pointing()}
                 onClick={() => (pointing() ? quit() : setPointing(true))}
               />
             </Show>
@@ -431,10 +446,9 @@ export function Engine(p: { fresh?: boolean }) {
                       ? undefined
                       : "We make podcast clips, and I check each one"
           }
-          does="Send"
           ref={(f) => (field = f)}
           onEscape={quit}
-          onSay={async (text) => {
+          onSend={async (text) => {
             const about = picks().length ? picks() : at() ? [open()!] : [],
               wish = about.length
                 ? `Pointed at:\n${about.map((id) => `- ${named(drawn(), id).is}`).join("\n")}\n\n${text}`
@@ -504,186 +518,6 @@ const sentTo = (to: string) => {
       app[0].toUpperCase() + app.slice(1);
   return rest.length ? `${name} ${rest.join(" ").replace(/^the /, "to the ")}` : name;
 };
-/** Something without edges, to drag about and come closer to. It fits what's on it until someone moves it. */
-function Canvas(p: {
-  w: number;
-  h: number;
-  at?: Spot;
-  /** pressing picks a part, and dragging picks all that a box is drawn around */
-  pointing: boolean;
-  onPart: (id: string) => void;
-  onBox: (x0: number, y0: number, x1: number, y1: number) => void;
-  children: any;
-}) {
-  let box!: HTMLDivElement,
-    from: [number, number] | undefined,
-    // the press that ends a box isn't a press on what's under it
-    boxed = false;
-  const [round, setRound] = createSignal<[number, number, number, number]>(),
-    /** a place on the page, as a place on the drawing */
-    place = (e: PointerEvent): [number, number] => {
-      const r = box.getBoundingClientRect(),
-        { x, y, z } = view();
-      return [(e.clientX - r.left - x) / z, (e.clientY - r.top - y) / z];
-    },
-    letGo = (e: PointerEvent) => {
-      hands.delete(e.pointerId);
-      const l = round();
-      if (l) p.onBox(...l);
-      from = undefined;
-      setRound();
-    };
-  const [view, setView] = createSignal({ x: 0, y: 0, z: 1 }),
-    [moved, setMoved] = createSignal(false),
-    [gliding, setGliding] = createSignal(true),
-    fit = () => {
-      const w = box.clientWidth - (p.at && innerWidth >= 1024 ? 416 : 0),
-        // what floats at the top and the bottom is left free
-        h = box.clientHeight - 176,
-        z = Math.min(1, (w - 48) / p.w, h / p.h),
-        // too small to read is worse than having to scroll
-        by = Math.max(z, 0.6);
-      setView({
-        z: by,
-        // what's open beside it is kept in sight
-        x:
-          p.w * by < w
-            ? (w - p.w * by) / 2
-            : p.at
-              ? Math.max(w - p.w * by - 24, Math.min(24, w / 2 - p.at.x * by))
-              : 24,
-        y: 72 + Math.max(0, (h - p.h * by) / 2),
-      });
-    },
-    zoom = (by: number, at?: [number, number]) =>
-      setView((v) => {
-        const [x, y] = at ?? [box.clientWidth / 2, box.clientHeight / 2],
-          z = Math.max(0.25, Math.min(1.5, v.z * by));
-        return { z, x: x - ((x - v.x) * z) / v.z, y: y - ((y - v.y) * z) / v.z };
-      }),
-    hands = new Map<number, [number, number]>();
-  const again = new ResizeObserver(() => !moved() && fit());
-  onCleanup(() => again.disconnect());
-  createEffect(
-    () => [p.w, p.h, p.at],
-    () => {
-      if (!moved()) fit();
-    },
-  );
-  const point = (e: MouseEvent) => {
-    if (!p.pointing) return;
-    e.stopPropagation();
-    const part = (e.target as Element).closest<HTMLElement | SVGElement>("[data-part]");
-    if (part && !boxed) p.onPart(part.dataset.part!);
-    boxed = false;
-  };
-  const wheel = (e: WheelEvent) => {
-    e.preventDefault();
-    setGliding(false);
-    setMoved(true);
-    const r = box.getBoundingClientRect();
-    if (e.ctrlKey || e.metaKey)
-      zoom(Math.exp(-e.deltaY / 200), [e.clientX - r.left, e.clientY - r.top]);
-    else setView((v) => ({ ...v, x: v.x - e.deltaX, y: v.y - e.deltaY }));
-  };
-  return (
-    <>
-      <div
-        ref={(d) => {
-          box = d;
-          again.observe(d);
-          d.addEventListener("wheel", wheel, { passive: false });
-          // before what's pressed hears of it, so nothing opens while pointing
-          d.addEventListener("click", point, true);
-        }}
-        class={["canvas", { pointing: p.pointing }]}
-        style={{ "--x": `${view().x}px`, "--y": `${view().y}px`, "--z": view().z }}
-        onPointerDown={(e) => {
-          if (e.button) return;
-          boxed = false;
-          hands.set(e.pointerId, [e.clientX, e.clientY]);
-          if (p.pointing && hands.size === 1) from = place(e);
-        }}
-        onPointerMove={(e) => {
-          const was = hands.get(e.pointerId);
-          if (!was) return;
-          const dx = e.clientX - was[0],
-            dy = e.clientY - was[1];
-          // a press that wavers is still a press
-          if (!e.currentTarget.hasPointerCapture(e.pointerId)) {
-            if (Math.hypot(dx, dy) < 6) return;
-            e.currentTarget.setPointerCapture(e.pointerId);
-            setGliding(false);
-            setMoved(true);
-          }
-          if (from && hands.size === 1) {
-            const [x, y] = place(e);
-            boxed = true;
-            return setRound([
-              Math.min(x, from[0]),
-              Math.min(y, from[1]),
-              Math.max(x, from[0]),
-              Math.max(y, from[1]),
-            ]);
-          }
-          const other = [...hands].find(([id]) => id !== e.pointerId)?.[1];
-          hands.set(e.pointerId, [e.clientX, e.clientY]);
-          if (other) {
-            const far = (q: [number, number]) => Math.hypot(q[0] - other[0], q[1] - other[1]) || 1;
-            zoom(far([e.clientX, e.clientY]) / far(was));
-          } else setView((v) => ({ ...v, x: v.x + dx, y: v.y + dy }));
-        }}
-        onPointerUp={letGo}
-        onPointerCancel={(e) => {
-          setRound();
-          letGo(e);
-        }}
-      >
-        <div
-          class={["world", { gliding: gliding() }]}
-          style={{ width: `${p.w}px`, height: `${p.h}px` }}
-        >
-          {p.children}
-          <Show when={round()}>
-            {(r) => (
-              <i
-                class="round"
-                style={{
-                  left: `${r()[0]}px`,
-                  top: `${r()[1]}px`,
-                  width: `${r()[2] - r()[0]}px`,
-                  height: `${r()[3] - r()[1]}px`,
-                }}
-              />
-            )}
-          </Show>
-        </div>
-      </div>
-      <span class="closer">
-        <IconButton
-          icon="minus"
-          name="Further"
-          onClick={() => (setGliding(true), setMoved(true), zoom(0.8))}
-        />
-        <IconButton
-          icon="wide"
-          name="See all of it"
-          onClick={() => {
-            setGliding(true);
-            setMoved(false);
-            fit();
-          }}
-        />
-        <IconButton
-          icon="plus"
-          name="Closer"
-          onClick={() => (setGliding(true), setMoved(true), zoom(1.25))}
-        />
-      </span>
-    </>
-  );
-}
-
 const Asks = (p: { q: Question }) => (
   <Row
     lead={
@@ -692,24 +526,24 @@ const Asks = (p: { q: Question }) => (
       </span>
     }
     title={p.q.name}
-    says={p.q.of.length ? p.q.of.join(", ") : p.q.says}
+    note={p.q.of.length ? p.q.of.join(", ") : p.q.says}
   >
-    <small>{p.q.needed ? "Must have" : p.q.usual ? `${p.q.usual}, if not said` : ""}</small>
+    <small>{p.q.needed ? uiText("Must have") : p.q.usual ? `${p.q.usual}, if not said` : ""}</small>
   </Row>
 );
 /** Picks the space for something new, and goes there. */
 const startIn = (e: MouseEvent, ...to: string[]) =>
-  choices(e, [
+  menu(e, [
     there(here().spaces).map((s) => ({
-      name: s.title,
-      logo: { src: logo(s), name: s.title },
-      run: () => go(s.name, "~new", ...to),
+      label: s.title,
+      lead: () => <Logo src={logo(s)} name={s.title} />,
+      onPick: () => go(s.name, "~new", ...to),
     })),
   ]);
 /** The two ways somebody here asks for something. */
 const Asked = (p: { ideate: boolean }) => (
   <>
-    <h2>{p.ideate ? "Ideate" : "New project"}</h2>
+    <h2>{p.ideate ? uiText("Ideate") : uiText("New project")}</h2>
     <p>
       {p.ideate
         ? "Talk an idea through, or type it, and the brief is written as you go. It picks which of these it should be. If none fits, raea makes it as its own thing, without these steps."
@@ -730,19 +564,19 @@ function Read(p: { of: Product; onStart: (name: string) => void }) {
       <Button kind="main" icon="plus" onClick={(e) => startIn(e, p.of.name)}>
         Start one
       </Button>
-      <Part title="Its form">
-        <div class="rows">
-          <For each={p.of.form} fallback={<Row title="Just what to make" />}>
+      <Section title={uiText("Its form")}>
+        <Rows>
+          <For each={p.of.form} fallback={<Row title={uiText("Just what to make")} />}>
             {(q) => <Asks q={q} />}
           </For>
-        </div>
-      </Part>
+        </Rows>
+      </Section>
       <Starts of={p.of} onAt={p.onStart} />
       {!!p.of.budget && <p>raea asks before agents use more than ${p.of.budget} on one.</p>}
       <Show when={p.of.text}>
-        <Part title="What raea keeps to">
+        <Section title={uiText("What raea keeps to")}>
           <Words of={p.of.text} />
-        </Part>
+        </Section>
       </Show>
     </>
   );
@@ -766,30 +600,33 @@ function Does(p: { of: Step; on: Loaded[] }) {
         </div>
       </Show>
       <Words of={p.of.text} />
-      <Listed title="Goes another way when" of={p.of.ways}>
+      <Listed title={uiText("Goes another way when")} of={p.of.ways}>
         {(w) => (
           <Row
             lead={<Icon name={OUTCOMES[w().to === "skip" ? "past" : "back"]} />}
             title={w().when}
-            says={whereTo(w().to)}
+            note={whereTo(w().to)}
           />
         )}
       </Listed>
-      <Listed title="Uses" of={p.of.apps}>
+      <Listed title={uiText("Uses")} of={p.of.apps}>
         {(a) => {
           const is = tools().find((x) => x.id === a());
           return (
             <Row
               lead={<AppLogo of={a()} />}
               title={is?.name ?? a()}
-              says={is ? undefined : "Not connected yet"}
-              opens="Open settings"
+              note={is ? undefined : "Not connected yet"}
+              words={{ open: uiText("Open settings") }}
               onOpen={() => (is && !("logo" in is) ? go("~settings") : go("~settings", "apps"))}
             />
           );
         }}
       </Listed>
-      <Listed title="Works with" of={here().skills.filter((s) => p.of.skills.includes(s.name))}>
+      <Listed
+        title={uiText("Works with")}
+        of={here().skills.filter((s) => p.of.skills.includes(s.name))}
+      >
         {(s) => (
           <Row
             lead={<Icon name="learned" />}
@@ -798,12 +635,12 @@ function Does(p: { of: Step; on: Loaded[] }) {
           />
         )}
       </Listed>
-      <Listed title="Here now" of={p.on} counted by={(l) => l.id}>
+      <Listed title={uiText("Here now")} of={p.on} counted by={(l) => l.id}>
         {(l) => (
           <Row
             lead={<Look l={l()} />}
             title={l().project.title}
-            says={l().space.title}
+            note={l().space.title}
             onOpen={() => go(l().space.name, l().project.name)}
           />
         )}
@@ -836,27 +673,38 @@ function Change(p: {
     swap = <T,>(l: T[], i: number) => l.toSpliced(i - 1, 2, l[i], l[i - 1]);
   return (
     <>
-      <Fill name="Name" value={p.of.title} must onPut={(t) => put("name", t)} />
-      <Fill name="What it is" value={p.of.makes} onPut={(t) => put("makes", t)} />
-      <Fill
-        name="Agents may use, on each project"
-        mode="decimal"
-        placeholder="No limit"
-        value={p.of.budget ? `$${p.of.budget}` : ""}
-        onPut={(t) => put("budget", t.replace(/[^\d.]/g, ""))}
-      />
-      <div class="rows">
-        <Switch
-          title="Comments beside it"
-          says="Off, they’re out of the way until somebody opens them"
-          on={!p.of.hushed}
-          onSwitch={(on) => put("comments", on ? undefined : "hidden")}
+      <Field label={uiText("Name")}>
+        <Input value={p.of.title} required onChange={(t) => put("name", t)} />
+      </Field>
+      <Field label={uiText("What it is")}>
+        <Input value={p.of.makes} onChange={(t) => put("makes", t)} />
+      </Field>
+      <Field label={uiText("Agents may use, on each project")}>
+        <Input
+          inputmode="decimal"
+          placeholder={uiText("No limit")}
+          value={p.of.budget ? `$${p.of.budget}` : ""}
+          onChange={(t) => put("budget", t.replace(/[^\d.]/g, ""))}
         />
-      </div>
+      </Field>
+      <Rows>
+        <Row
+          control
+          title={uiText("Comments beside it")}
+          note={uiText("Off, they’re out of the way until somebody opens them")}
+        >
+          <Switch
+            value={!p.of.hushed}
+            onChange={(on) => put("comments", on ? undefined : "hidden")}
+          />
+        </Row>
+      </Rows>
       <div class="two">
-        <Fill name="Group" value={p.of.group} onPut={(t) => put("group", t)} />
+        <Field label={uiText("Group")}>
+          <Input value={p.of.group} onChange={(t) => put("group", t)} />
+        </Field>
         <fieldset class="hues">
-          <legend>Colour</legend>
+          <legend>{uiText("Colour")}</legend>
           <For each={Object.entries(HUES)}>
             {([name, c]) => (
               <button
@@ -871,12 +719,13 @@ function Change(p: {
           </For>
         </fieldset>
       </div>
-      <Part title="Its form">
+      <Section title={uiText("Its form")}>
         <For each={p.of.form} keyed={false}>
           {(q, i) => (
             <div class="asks">
               <input
-                aria-label="Question"
+                class="raea-input"
+                aria-label={uiText("Question")}
                 value={q().name}
                 onChange={(e) =>
                   e.currentTarget.value.trim() && form(i, { name: e.currentTarget.value.trim() })
@@ -884,27 +733,27 @@ function Change(p: {
               />
               <IconButton
                 icon="more"
-                name="More"
+                label={uiText("More")}
                 onClick={(e) =>
-                  choices(e, [
+                  menu(e, [
                     [
                       i > 0 && {
-                        name: "Move up",
+                        label: uiText("Move up"),
                         icon: "send",
-                        run: () => void body(p.of.text, swap(p.of.form, i)),
+                        onPick: () => void body(p.of.text, swap(p.of.form, i)),
                       },
                       {
-                        name: q().needed ? "Can be left out" : "Must have it",
+                        label: q().needed ? "Can be left out" : "Must have it",
                         icon: "check",
-                        run: () => form(i, { needed: !q().needed }),
+                        onPick: () => form(i, { needed: !q().needed }),
                       },
                     ],
                     Object.entries(KINDS).map(
-                      ([kind, [name, icon]]): Item => ({
-                        name,
+                      ([kind, [name, icon]]): MenuItem => ({
+                        label: name,
                         icon,
                         hint: q().kind === kind ? "✓" : undefined,
-                        run: () =>
+                        onPick: () =>
                           form(i, {
                             kind: kind as Question["kind"],
                             of: kind === "one" ? ["One", "Another"] : [],
@@ -914,10 +763,10 @@ function Change(p: {
                     ),
                     [
                       {
-                        name: "Take it out",
+                        label: uiText("Take it out"),
                         icon: "trash",
                         danger: true,
-                        run: () =>
+                        onPick: () =>
                           void body(
                             p.of.text,
                             p.of.form.filter((_, k) => k !== i),
@@ -929,19 +778,21 @@ function Change(p: {
               />
               {q().kind === "one" ? (
                 <input
-                  aria-label="The choices"
+                  class="raea-input"
+                  aria-label={uiText("The choices")}
                   value={q().of.join(", ")}
                   onChange={(e) => form(i, { of: typed(e.currentTarget.value) })}
                 />
               ) : (
                 <input
-                  aria-label="A word of help"
-                  placeholder="A word of help"
+                  class="raea-input"
+                  aria-label={uiText("A word of help")}
+                  placeholder={uiText("A word of help")}
                   value={q().says ?? ""}
                   onChange={(e) => form(i, { says: e.currentTarget.value.trim() })}
                 />
               )}
-              <small>{q().needed ? "Must have" : KINDS[q().kind][0]}</small>
+              <small>{q().needed ? uiText("Must have") : KINDS[q().kind][0]}</small>
             </div>
           )}
         </For>
@@ -957,44 +808,44 @@ function Change(p: {
         >
           Add a question
         </Button>
-      </Part>
-      <Part title="The way it goes">
-        <div class="rows">
+      </Section>
+      <Section title={uiText("The way it goes")}>
+        <Rows>
           <For each={p.of.path.flatMap((n) => here().steps.find((s) => s.name === n) ?? [])}>
             {(s, i) => (
               <Row lead={<Whose step={s} />} title={s.title}>
                 <Show when={i() > 0}>
                   <IconButton
                     icon="send"
-                    name="Earlier"
+                    label={uiText("Earlier")}
                     onClick={() => path(swap(p.of.path, i()))}
                   />
                 </Show>
                 <IconButton
                   icon="close"
-                  name="Leave it out"
+                  label={uiText("Leave it out")}
                   onClick={() => path(p.of.path.filter((n) => n !== s.name))}
                 />
               </Row>
             )}
           </For>
-        </div>
+        </Rows>
         <Button
           kind="ghost"
           icon="plus"
           onClick={(e) => {
-            const fresh = (title: string, by: string, icon: IconName): Item => ({
-              name: title,
+            const fresh = (title: string, by: string, icon: IconName): MenuItem => ({
+              label: title,
               icon,
-              run: () =>
+              onPick: () =>
                 void act(
                   p.onAdd("steps", title, `by: ${by}\n`).then((n) => path([...p.of.path, n])),
                 ),
             });
-            choices(e, [
+            menu(e, [
               here()
                 .steps.filter((s) => !p.of.path.includes(s.name))
-                .map((s) => ({ name: s.title, run: () => path([...p.of.path, s.name]) })),
+                .map((s) => ({ label: s.title, onPick: () => path([...p.of.path, s.name]) })),
               [
                 fresh("Something raea does", "raea", "start"),
                 fresh("Someone decides", here().person, "user"),
@@ -1005,13 +856,10 @@ function Change(p: {
         >
           Add a step
         </Button>
-      </Part>
-      <Fill
-        name="What raea keeps to"
-        rows={6}
-        value={p.of.text}
-        onPut={(t) => void body(t, p.of.form)}
-      />
+      </Section>
+      <Field label={uiText("What raea keeps to")}>
+        <Input rows={6} value={p.of.text} onChange={(t) => void body(t, p.of.form)} />
+      </Field>
       <Button
         kind="ghost"
         icon="archive"
@@ -1044,8 +892,10 @@ function Alter(p: { of: Step }) {
       );
   return (
     <>
-      <Fill name="Name" value={p.of.title} must onPut={(t) => put("name", t)} />
-      <Field name="Who does it">
+      <Field label={uiText("Name")}>
+        <Input value={p.of.title} required onChange={(t) => put("name", t)} />
+      </Field>
+      <Field label={uiText("Who does it")}>
         <select value={p.of.by} onChange={(e) => put("by", e.currentTarget.value)}>
           <option value="raea">raea</option>
           <For each={here().people}>{(w) => <option value={w.name}>{w.title}</option>}</For>
@@ -1053,37 +903,34 @@ function Alter(p: { of: Step }) {
           <option value="send">Nobody, it’s sent</option>
         </select>
       </Field>
-      <Fill
-        name="What a project says while it’s here"
-        value={p.of.says}
-        onPut={(t) => put("says", t)}
-      />
+      <Field label={uiText("What a project says while it’s here")}>
+        <Input value={p.of.says} onChange={(t) => put("says", t)} />
+      </Field>
       <Show when={p.of.by !== "raea"}>
-        <Fill
-          name={p.of.by === "send" ? "Where it goes" : "How they’re told"}
-          value={p.of.to.join(", ")}
-          placeholder="email, slack #ads"
-          onPut={(t) => put("to", listed(typed(t)))}
-        />
+        <Field label={p.of.by === "send" ? "Where it goes" : "How they’re told"}>
+          <Input
+            value={p.of.to.join(", ")}
+            placeholder="email, slack #ads"
+            onChange={(t) => put("to", listed(typed(t)))}
+          />
+        </Field>
       </Show>
       <Show when={p.of.by === "raea" && (here().apps || tools().length)}>
         <fieldset class="chips">
-          <legend>What raea may use here</legend>
+          <legend>{uiText("What raea may use here")}</legend>
           <For each={p.of.apps}>
             {(a) => (
-              <span class="chip">
+              <Chip
+                words={{ remove: uiText("Take it out") }}
+                onRemove={() => put("apps", listed(p.of.apps.filter((x) => x !== a)))}
+              >
                 <AppLogo of={a} />
                 {tools().find((x) => x.id === a)?.name ?? `${a}, not connected`}
-                <IconButton
-                  icon="close"
-                  name="Take it out"
-                  onClick={() => put("apps", listed(p.of.apps.filter((x) => x !== a)))}
-                />
-              </span>
+              </Chip>
             )}
           </For>
           <Chip
-            onMenu={(e) =>
+            onClick={(e) =>
               appsFor(
                 e,
                 tools().filter((x) => !p.of.apps.includes(x.id)),
@@ -1096,14 +943,17 @@ function Alter(p: { of: Step }) {
           </Chip>
         </fieldset>
       </Show>
-      <Fill name="What’s done here" rows={14} value={p.of.text} onPut={(t) => body(t, p.of.ways)} />
+      <Field label={uiText("What’s done here")}>
+        <Input rows={14} value={p.of.text} onChange={(t) => body(t, p.of.ways)} />
+      </Field>
       <Show when={p.of.by !== "send"}>
-        <Part title="Goes another way when">
+        <Section title={uiText("Goes another way when")}>
           <For each={p.of.ways} keyed={false}>
             {(w, i) => (
               <div class="asks">
                 <input
-                  aria-label="What has to be so"
+                  class="raea-input"
+                  aria-label={uiText("What has to be so")}
                   value={w().when}
                   onChange={(e) =>
                     e.currentTarget.value.trim() && way(i, { when: e.currentTarget.value })
@@ -1111,7 +961,7 @@ function Alter(p: { of: Step }) {
                 />
                 <IconButton
                   icon="close"
-                  name="Take it out"
+                  label={uiText("Take it out")}
                   onClick={() =>
                     body(
                       p.of.text,
@@ -1120,7 +970,8 @@ function Alter(p: { of: Step }) {
                   }
                 />
                 <select
-                  aria-label="Where it goes then"
+                  class="raea-input"
+                  aria-label={uiText("Where it goes then")}
                   value={w().to}
                   onChange={(e) => way(i, { to: e.currentTarget.value })}
                 >
@@ -1140,7 +991,7 @@ function Alter(p: { of: Step }) {
           >
             Add a way
           </Button>
-        </Part>
+        </Section>
       </Show>
     </>
   );

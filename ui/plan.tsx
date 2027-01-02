@@ -1,8 +1,9 @@
 // What a research project goes on, what it'll do and how often: what's there already, what does well in it, and what would
 // make the answer better. It's all counted from the space's own research, so it's so whenever it's looked at.
+import { uiText } from "./lang.ts";
 import { createMemo, For, Show } from "solid-js";
 import { standing } from "../sdk/edit/learned.ts";
-import { act, Button, Icon } from "./parts.tsx";
+import { act, Button, Icon, Tag } from "./parts.tsx";
 import { changed, here, type Loaded, of } from "./api.ts";
 import { many, spoken } from "./arrange.ts";
 import { productOf } from "./flow.tsx";
@@ -39,9 +40,9 @@ export function Plan(p: { l: Loaded }) {
         : l.join(", ");
     };
   return (
-    <section class="plan stack" aria-label="The plan">
+    <section class="plan stack" aria-label={uiText("The plan")}>
       <div>
-        <h3>What it goes on</h3>
+        <h3>{uiText("What it goes on")}</h3>
         <ul>
           <Has
             is={is().posts > 0}
@@ -74,12 +75,12 @@ export function Plan(p: { l: Loaded }) {
       </div>
       <Show when={is().good.length}>
         <div>
-          <h3>Doing well so far</h3>
+          <h3>{uiText("Doing well so far")}</h3>
           <p class="good wraps">
             <For each={is().good}>
               {(g, i) => (
                 <span class="across">
-                  <span class={["tone", `t${i() % 6}`]}>{spoken(g.value)}</span>
+                  <Tag tone={i() % 6}>{spoken(g.value)}</Tag>
                   <small>
                     {g.times.toFixed(1)}× usual, {many(g.who, "brand")}
                   </small>
@@ -102,7 +103,7 @@ export function Plan(p: { l: Loaded }) {
           <Icon name="calendar" />
           <span>{start() ? says(start()!) : "Runs once"}</span>
           {start() ? (
-            <Button onClick={() => go("~engine")}>Change</Button>
+            <Button onClick={() => go("~engine")}>{uiText("Change")}</Button>
           ) : (
             <Button
               onClick={() =>

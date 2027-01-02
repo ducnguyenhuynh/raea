@@ -2,11 +2,12 @@
 // part writes it. None is ever copied out. The library that does it is deploy/engine/frames.cpp; without it, or on a chip
 // that can't, FFmpeg brings each frame here and takes it back.
 import { dlopen, type Pointer, ptr } from "bun:ffi";
+import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { createRequire } from "node:module";
 import { delimiter, join } from "node:path";
 import * as THREE from "three/webgpu";
-import { DEVICE, encoder } from "./ffmpeg.ts";
+import { APPLE, DEVICE, encoder } from "./ffmpeg.ts";
 
 const shapes = {
   frames_begin: { args: ["cstring", "cstring"], returns: "i32" },
@@ -27,9 +28,17 @@ const shapes = {
   frames_end: { args: ["ptr"], returns: "void" },
   frames_ended: { args: ["ptr"], returns: "i32" },
 } as const;
+/** Only a Mac's has them. */
+const lent = {
+  frames_lend: { args: ["ptr", "ptr", "f64"], returns: "i32" },
+  frames_back: { args: ["ptr"], returns: "i32" },
+  frames_drop: { args: ["ptr"], returns: "void" },
+} as const;
 const c$ = (s: string) => Buffer.from(`${s}\0`),
   soon = () => new Promise((r) => setImmediate(r));
-let c: ReturnType<typeof dlopen<typeof shapes>>["symbols"], device: GPUDevice;
+let c: ReturnType<typeof dlopen<typeof shapes>>["symbols"],
+  device: GPUDevice,
+  lends: ReturnType<typeof dlopen<typeof lent>>["symbols"] | undefined;
 
 /** Has to come before the chip is asked for: only then can what's shared with its video part be. */
 export function begin(): boolean {
@@ -47,7 +56,9 @@ export function begin(): boolean {
     const dawn = Object.keys(createRequire(import.meta.url).cache).find((f) =>
       f.endsWith("dawn.node"),
     );
-    return !!dawn && !!c.frames_begin(c$(dawn), c$(DEVICE ?? ""));
+    const fine = !!dawn && !!c.frames_begin(c$(dawn), c$(DEVICE ?? ""));
+    if (fine && APPLE) lends = dlopen(at, lent).symbols;
+    return fine;
   } catch {
     // made for another FFmpeg than this computer has
     return false;
@@ -96,6 +107,23 @@ export async function works(on: GPUDevice): Promise<boolean> {
   if (f) c.frames_free(f);
   return fine && !wrong;
 }
+
+/** Pictures another of raea's libraries draws where WebGPU can read them (rays/chip.ts), or nothing where they can't be. */
+export const surfaces = () =>
+  lends && {
+    texture: (on: GPUDevice, at: Pointer, size: [number, number], format: GPUTextureFormat) =>
+      on.createTexture({
+        label: `surface ${at.toString(16)}`,
+        size,
+        format,
+        usage: GPUTextureUsage.TEXTURE_BINDING,
+      }),
+    /** What's asked of WebGPU until it's back waits until `event` reaches `turn`. */
+    lend: (at: Pointer, event: Pointer, turn: number) =>
+      allowed(lends!.frames_lend(at, event, turn)),
+    back: (at: Pointer) => allowed(lends!.frames_back(at)),
+    drop: (at: Pointer) => lends!.frames_drop(at),
+  };
 
 /** One frame of a clip, for as long as it's shown. */
 export type Held = { textures: [THREE.Texture, THREE.Texture]; enter(): void; leave(): void };
@@ -173,9 +201,16 @@ fn light(c: vec3f) -> f32 { return dot(c, vec3f(0.2126, 0.7152, 0.0722)); }
 }`;
 let passes: GPURenderPipeline[] | undefined;
 const empties = new Map<number, GPUTextureView[]>();
+/** Whether a video of this size can be written like that. A Mac's chip takes none that's larger, and in a virtual machine
+ *  there's no chip to wait for. */
+export const writes = (W: number, H: number) =>
+  !APPLE
+    ? encoder().includes("h264_vaapi")
+    : Math.max(W, H) <= 4096 &&
+      `${spawnSync("sysctl", ["-n", "kern.hv_vmm_present"]).stdout}`.trim() !== "1";
 /** A video being written, in H.264: what's drawn goes on the encoder's own frames. */
 export function writer(file: string, W: number, H: number, fps: number, into: string) {
-  const by = encoder()
+  const by = encoder(true)
       .join(" ")
       .match(/-c:v (\S+)(.*)/)!,
     how = `${by[2]} -bf 0 -b 20M -maxrate 30M -bufsize 40M`

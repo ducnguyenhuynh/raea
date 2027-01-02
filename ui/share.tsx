@@ -1,5 +1,6 @@
 // Work going out of a workspace, and footage coming in: the link a client has to a project and who it's sent to, and what's
 // behind a link to an app.
+import { uiText } from "./lang.ts";
 import { createSignal, For, Show } from "solid-js";
 import { act as change, apps, type Behind, file, here, listed, type Space, write } from "./api.ts";
 import { many, named } from "./arrange.ts";
@@ -10,13 +11,15 @@ import {
   AppLogo,
   Button,
   Chip,
+  Dot,
+  Field,
   Icon,
   IconButton,
-  Pop,
+  Popover,
   put,
   Row,
   Say,
-  tell,
+  toast,
 } from "./parts.tsx";
 import type { Stage } from "../sdk/edit/steps.ts";
 
@@ -32,20 +35,20 @@ export function Share(p: { space: Space; project: string; title: string; is?: St
     sends = (how: string) =>
       here().steps.some((s) => s.to.some((t) => t === how || t.startsWith(`${how} `)));
   return (
-    <Pop
+    <Popover
       class="share"
       button={(id) => (
-        <IconButton icon="share" name="Share" opens={id}>
-          {p.is?.newer && <i class="dot" />}
+        <IconButton icon="share" label={uiText("Share")} popovertarget={id}>
+          {p.is?.newer && <Dot />}
         </IconButton>
       )}
     >
       <header>
-        <b>Share</b>
+        <b>{uiText("Share")}</b>
         <Show when={p.is}>
           <IconButton
             icon="close"
-            name="End the link"
+            label={uiText("End the link")}
             onClick={() => void act(does(true), "The link has ended", () => void act(does()))}
           />
         </Show>
@@ -54,7 +57,11 @@ export function Share(p: { space: Space; project: string; title: string; is?: St
         when={p.is}
         fallback={
           <>
-            <p>Whoever has the link can watch, comment and approve. They see nothing else.</p>
+            <p>
+              {uiText(
+                "Whoever has the link can watch, comment and approve. They see nothing else.",
+              )}
+            </p>
             <Button kind="main" icon="share" onClick={() => void act(does())}>
               Make a link
             </Button>
@@ -85,37 +92,40 @@ export function Share(p: { space: Space; project: string; title: string; is?: St
           <legend>{p.space.title} gets it by email at</legend>
           <For each={who()}>
             {(e) => (
-              <span class="chip">
+              <Chip
+                words={{ remove: `Take ${e} out` }}
+                onRemove={() => void write(who().filter((x) => x !== e))}
+              >
                 {e}
-                <IconButton
-                  icon="close"
-                  name={`Take ${e} out`}
-                  onClick={() => void write(who().filter((x) => x !== e))}
-                />
-              </span>
+              </Chip>
             )}
           </For>
           <Say
-            name={`Add an email for ${p.space.title}`}
+            label={`Add an email for ${p.space.title}`}
             placeholder="name@company.com"
-            does="Add"
+            words={{ send: uiText("Add") }}
             icon="plus"
-            onSay={(said) => {
+            onSend={(said) => {
               const e = said.toLowerCase();
               if (!/^[^\s@,[\]]+@[^\s@,[\]]+\.[^\s@,[\]]+$/.test(e))
-                return tell("That isn’t an email.", { wrong: true });
+                return toast(uiText("That isn’t an email."), { tone: "bad" });
               return write([...new Set([...who(), e])]);
             }}
           />
         </fieldset>
       </Show>
       {sends("slack") && (
-        <Put space={p.space} name="slack" says="Their Slack channel" like="#channel" />
+        <Put space={p.space} name="slack" says={uiText("Their Slack channel")} like="#channel" />
       )}
       {["drive", "dropbox", "frame"].some(sends) && (
-        <Put space={p.space} name="folder" says="Finished files go in" like="A link to a folder" />
+        <Put
+          space={p.space}
+          name="folder"
+          says={uiText("Finished files go in")}
+          like="A link to a folder"
+        />
       )}
-    </Pop>
+    </Popover>
   );
 }
 /** What's about to be posted, for a person to say so: which videos, from which account, and what's written under them. */
@@ -131,11 +141,11 @@ export function Posting(p: {
   const wrong = () => p.is.places.find((x) => x.wrong)?.wrong,
     app = (id: string) => here().apps?.find((a) => a.id === id)?.name ?? id;
   return (
-    <Pop
+    <Popover
       class="share posting"
       button={(id) => (
-        <Button kind="main" icon="send" opens={id}>
-          Post
+        <Button kind="main" icon="send" popovertarget={id}>
+          {uiText("Post")}
         </Button>
       )}
     >
@@ -160,7 +170,7 @@ export function Posting(p: {
           <Row
             lead={<AppLogo of={x.app} />}
             title={x.to || app(x.app)}
-            says={x.wrong ?? (x.to ? app(x.app) : undefined)}
+            note={x.wrong ?? (x.to ? app(x.app) : undefined)}
           />
         )}
       </For>
@@ -169,7 +179,7 @@ export function Posting(p: {
           Pick an account
         </Button>
       </Show>
-      <label class="field">
+      <label class="raea raea-field">
         Written under {p.is.files.length === 1 ? "it" : "each"}
         <textarea
           rows="4"
@@ -184,56 +194,55 @@ export function Posting(p: {
       <Button
         kind="main"
         icon="send"
-        off={!!wrong() || !p.is.files.length}
+        disabled={!!wrong() || !p.is.files.length}
         onClick={() => void saved.then(p.onPost)}
       >
-        Post {p.is.files.length > 1 ? "them" : "it"} now
+        {uiText("Post")} {p.is.files.length > 1 ? "them" : "it"} now
       </Button>
       <Button onClick={() => void p.onDone()}>
         {p.is.files.length > 1 ? "They’re" : "It’s"} posted already
       </Button>
-    </Pop>
+    </Popover>
   );
 }
 /** One thing a space is told, once, about where its work goes. */
 const Put = (p: { space: Space; name: string; says: string; like: string }) => (
-  <label class="field">
-    {p.says}
+  <Field label={p.says}>
     <input
       autocomplete="off"
       placeholder={p.like}
       value={p.space.factors[p.name] ?? ""}
       onChange={(e) => void put([p.space.name, "space.md"], p.name, e.currentTarget.value)}
     />
-  </label>
+  </Field>
 );
 
 /** Files that are in an app already, by the link to them. What's behind it is looked at before anything's brought. */
 export function ByLink(p: { onLink: (l: Behind & { link: string }) => unknown }) {
   const [looking, setLooking] = createSignal(false);
   return (
-    <Pop
+    <Popover
       class="share"
       button={(id) => (
-        <Chip opens={id}>
+        <Chip popovertarget={id}>
           <Icon name="share" />
           Add a link
         </Chip>
       )}
     >
       <Say
-        name="A link to a folder or a file"
+        label={uiText("A link to a folder or a file")}
         placeholder="Google Drive, Dropbox or Frame.io"
-        does="Add"
+        words={{ send: uiText("Add") }}
         icon="plus"
-        onSay={async (link) => {
+        onSend={async (link) => {
           setLooking(true);
           const ok = await act(
             (async () => {
               const is = await apps<Behind>("look", { link });
               if (!is.files.length) throw new Error("There’s no footage or pictures in there.");
               await p.onLink({ ...is, link });
-              tell(`${many(is.files.length, "file")} in ${is.name}`);
+              toast(`${many(is.files.length, "file")} in ${is.name}`);
             })(),
           );
           setLooking(false);
@@ -247,6 +256,6 @@ export function ByLink(p: { onLink: (l: Behind & { link: string }) => unknown })
             ? "Copy it from the address bar, or with Copy link."
             : "Somebody who runs the workspace connects the app first, in Settings."}
       </small>
-    </Pop>
+    </Popover>
   );
 }

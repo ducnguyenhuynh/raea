@@ -1,8 +1,9 @@
 // The workspace's Android phone, to look at and use: for signing it in to Google Play, and for whatever an app asks that
 // only a person should answer. While it's open, agents leave it alone.
+import { uiText } from "./lang.ts";
 import { createSignal, onCleanup } from "solid-js";
 import { phone, SCREEN } from "./api.ts";
-import { act, IconButton, Say, Sheet } from "./parts.tsx";
+import { act, Dialog, IconButton, Say } from "./parts.tsx";
 
 const [WIDE, TALL] = [1080, 1920],
   /** how far a press goes before it's a swipe */
@@ -54,9 +55,9 @@ export function Screen(p: { onClose: () => void }) {
     },
     key = (k: string) => () => void act(phone("key", { key: k }));
   return (
-    <Sheet name="Phone" class="phone" onClose={p.onClose}>
+    <Dialog label={uiText("Phone")} class="phone" onClose={p.onClose}>
       <header>
-        <h2>Phone</h2>
+        <h2>{uiText("Phone")}</h2>
         <p class="line">
           {!is()?.on
             ? "Starting. It takes about half a minute."
@@ -102,19 +103,19 @@ export function Screen(p: { onClose: () => void }) {
         )}
       </div>
       <div class="keys">
-        <IconButton icon="back" name="Back" onClick={key("back")} />
-        <IconButton icon="home" name="Home" onClick={key("home")} />
-        <IconButton icon="play" name="Google Play" onClick={() => void act(phone("store", {}))} />
-        <IconButton icon="erase" name="Delete a letter" onClick={key("delete")} />
-        <IconButton icon="enter" name="Enter" onClick={key("enter")} />
+        <IconButton icon="back" label={uiText("Back")} onClick={key("back")} />
+        <IconButton icon="home" label={uiText("Home")} onClick={key("home")} />
+        <IconButton icon="play" label="Google Play" onClick={() => void act(phone("store", {}))} />
+        <IconButton icon="erase" label={uiText("Delete a letter")} onClick={key("delete")} />
+        <IconButton icon="enter" label={uiText("Enter")} onClick={key("enter")} />
       </div>
       <Say
-        name="What to type on the phone"
-        placeholder="Press a field, then type here"
-        does="Type it"
+        label={uiText("What to type on the phone")}
+        placeholder={uiText("Press a field, then type here")}
+        words={{ send: uiText("Type it") }}
         icon="arrow"
-        onSay={(text) => void act(phone("type", { text }))}
+        onSend={(text) => void act(phone("type", { text }))}
       />
-    </Sheet>
+    </Dialog>
   );
 }

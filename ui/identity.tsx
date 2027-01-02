@@ -1,12 +1,13 @@
 // Who an identity is: a link says it all to begin with, and what was found from it is shown as it's found. What a person
 // writes here goes over that, for whoever works on something of theirs.
+import { uiText } from "./lang.ts";
 import { createMemo, createSignal, For, Show } from "solid-js";
 import type { Found, Post } from "../sdk/identity.ts";
 import type { Identity } from "../sdk/edit/project.ts";
-import { ask, busy, changed, file, folder, here, listed, stop, there, write } from "./api.ts";
+import { ask, busy, changed, file, folder, here, listed, set, stop, there, write } from "./api.ts";
 import { joined, flipped } from "./arrange.ts";
 import { go } from "./main.tsx";
-import { known, mark } from "./library.tsx";
+import { buyers, mark, WHAT, what } from "./library.tsx";
 import { begins } from "./starts.tsx";
 import {
   act,
@@ -14,15 +15,17 @@ import {
   away,
   Button,
   Cat,
-  choices,
   Field,
   Icon,
   IconButton,
+  Input,
   Logo,
-  Part,
+  menu,
   put,
   Row,
-  Seg,
+  Rows,
+  Section,
+  Segment,
   Switch,
   yes,
 } from "./parts.tsx";
@@ -42,38 +45,214 @@ async function identify(where: string): Promise<string> {
   await write(`---\nname: ${it}\n---\n`, "identities", at, "identity.md");
   return at;
 }
-export const NewIdentity = (p: { onClose: () => void; onMade?: (name: string) => unknown }) => (
-  <Ask
-    title="Where are they online?"
-    does="Continue"
-    onClose={p.onClose}
-    onDo={async ({ where }) => {
-      const at = await identify(where);
-      await (p.onMade ? p.onMade(at) : go("~library", "identities", at));
-    }}
-  >
-    <p>Their website, app store page, TikTok, Instagram or YouTube. raea finds the rest.</p>
-    <input
-      name="where"
-      autofocus
-      required
-      aria-label="Their link"
-      placeholder="acme.com"
-      autocomplete="off"
-    />
-  </Ask>
-);
+/** Somebody or something with only a name so far. */
+async function called(name: string, kind: string) {
+  const at = folder(name);
+  if (!at) throw new Error("It needs a name.");
+  if (here().identities.some((i) => i.name === at))
+    throw new Error("There’s an identity by that name already.");
+  await write(`---\nname: ${name.trim()}\nkind: ${kind}\n---\n`, "identities", at, "identity.md");
+  return at;
+}
+export const NewIdentity = (p: { onClose: () => void; onMade?: (name: string) => unknown }) => {
+  // whoever a space is for is a brand. In the library it can be anybody or anything
+  const [is, setIs] = createSignal<keyof typeof WHAT>("brand"),
+    brand = () => is() === "brand";
+  return (
+    <Ask
+      title={uiText("New identity")}
+      submit={uiText("Continue")}
+      onClose={p.onClose}
+      onDo={async ({ where, name }) => {
+        const at = brand() ? await identify(where) : await called(name, is());
+        await (p.onMade ? p.onMade(at) : go("~library", "identities", at));
+      }}
+    >
+      {!p.onMade && (
+        <Segment
+          label={uiText("What it is")}
+          value={is()}
+          onChange={setIs}
+          items={(Object.keys(WHAT) as (keyof typeof WHAT)[]).map((k) => ({
+            id: k,
+            label: WHAT[k],
+          }))}
+        />
+      )}
+      <p>
+        {brand()
+          ? "Their website, app store page, TikTok, Instagram or YouTube. raea finds the rest."
+          : "Somebody or something that’s to look the same in every picture and film raea makes."}
+      </p>
+      {brand() ? (
+        <Input
+          name="where"
+          autofocus
+          required
+          aria-label={uiText("Their link")}
+          placeholder="acme.com"
+          autocomplete="off"
+        />
+      ) : (
+        <Input
+          name="name"
+          autofocus
+          required
+          aria-label={uiText("Name")}
+          placeholder={
+            { person: "Mara", product: "The blue cup", place: "The kitchen" }[is() as "person"]
+          }
+          autocomplete="off"
+        />
+      )}
+    </Ask>
+  );
+};
+/** What a picture of each can be of. The file is called that, and the model is told it. */
+const SHOWS = {
+  person: ["Face", "Front", "Back", "Side", "Expressions", "Sheet"],
+  product: ["Front", "Back", "Side", "Detail", "In use"],
+  place: ["Wide", "From the other side", "Detail", "Map"],
+} as const;
+/** What a person, a product or a place looks and sounds like, and whether somebody real has agreed to it. */
+export function Looks(p: { identity: Identity }) {
+  const page = () => ["identities", p.identity.name, "identity.md"],
+    pictures = () => [p.identity.pictures ?? []].flat(),
+    named = (f: string) => f.split("/").at(-1)!,
+    kind = () => what(p.identity) as keyof typeof SHOWS,
+    put_ = (l: string[]) => put(page(), "pictures", listed(l.map(named)));
+  const add = (says: string, accept: string, then: (f: File, name: string) => Promise<unknown>) => {
+    const i = Object.assign(document.createElement("input"), { type: "file", accept });
+    i.onchange = () => {
+      const f = i.files?.[0];
+      if (!f) return;
+      const first = folder(says),
+        end = /\.\w+$/.exec(f.name)?.[0].toLowerCase() ?? "",
+        // a new file has a name of its own, so what was made by the old one still says what it was made by
+        taken = [...pictures(), one(p.identity.voice) ?? ""].map((x) =>
+          named(x).replace(/\.\w+$/, ""),
+        );
+      let name = first;
+      for (let n = 2; taken.includes(name); n++) name = `${first}-${n}`;
+      void act(then(f, `${name}${end}`));
+    };
+    i.click();
+  };
+  const shows = (e: MouseEvent) =>
+    menu(e, [
+      SHOWS[kind()].map((says) => ({
+        label: says,
+        onPick: () =>
+          add(says, "image/png,image/jpeg,image/webp", async (f, name) => {
+            await write(f, "identities", p.identity.name, name);
+            await set("pictures", listed([...pictures().map(named), name]), ...page());
+          }),
+      })),
+    ]);
+  return (
+    <>
+      <Section title={uiText("Pictures")}>
+        <div class="works looks">
+          <For each={pictures()}>
+            {(f, i) => (
+              <figure>
+                <img src={file(f)} alt="" />
+                <figcaption class="across">
+                  {named(f)
+                    .replace(/\.\w+$/, "")
+                    .replaceAll("-", " ")}
+                  <IconButton
+                    icon="more"
+                    label={uiText("More")}
+                    onClick={(e) =>
+                      menu(e, [
+                        [
+                          i() > 0 && {
+                            label: uiText("Put first"),
+                            icon: "send",
+                            onPick: () => void put_([f, ...pictures().filter((x) => x !== f)]),
+                          },
+                          {
+                            label: uiText("Take out"),
+                            icon: "trash",
+                            danger: true,
+                            onPick: () => void put_(pictures().filter((x) => x !== f)),
+                          },
+                        ],
+                      ])
+                    }
+                  />
+                </figcaption>
+              </figure>
+            )}
+          </For>
+        </div>
+        <Button icon="plus" onClick={shows}>
+          Add a picture
+        </Button>
+        <p class="line">
+          The first one matters most. Plain light and a plain background stay truest, since the
+          light in a picture follows it everywhere.
+        </p>
+      </Section>
+      <Show when={kind() === "person"}>
+        <Section title={uiText("Voice")}>
+          <Show when={one(p.identity.voice)}>
+            {(v) => (
+              <audio controls preload="none" src={file(v())} aria-label={uiText("Their voice")} />
+            )}
+          </Show>
+          <Button
+            icon="mic"
+            onClick={() =>
+              add("voice", "audio/mpeg,audio/wav", async (f, name) => {
+                await write(f, "identities", p.identity.name, name);
+                await set("voice", name, ...page());
+              })
+            }
+          >
+            {p.identity.voice ? "Change it" : "Add a recording"}
+          </Button>
+        </Section>
+        <Section title={uiText("Who they are")}>
+          <Segment
+            label={uiText("Who they are")}
+            value={p.identity.made === "yes" ? "made" : "real"}
+            onChange={(x) => void put(page(), "made", x === "made" ? "yes" : undefined)}
+            items={[
+              { id: "real", label: uiText("Somebody real") },
+              { id: "made", label: uiText("Made up") },
+            ]}
+          />
+          <Show when={p.identity.made !== "yes"}>
+            <Field label={uiText("How they agreed to it, and when")}>
+              <Input
+                value={one(p.identity.agreed) ?? ""}
+                placeholder="Signed our form, 2 May"
+                autocomplete="off"
+                onChange={(text) => void put(page(), "agreed", text.trim() || undefined)}
+              />
+            </Field>
+            <Show when={!p.identity.agreed}>
+              <p class="line">{uiText("Nothing is made with them until this is filled in.")}</p>
+            </Show>
+          </Show>
+        </Section>
+      </Show>
+    </>
+  );
+}
 /** The line of a space's page that says who it's for. */
 export const forWhom = (l: string[]) => (l.length > 1 ? listed(l) : (l[0] as string | undefined));
 /** A new space: who it's for, of the identities there are or somebody new, and what to call it. */
 export const NewSpace = (p: { onClose: () => void }) => {
   const [who, setWho] = createSignal<string[]>([]),
-    [fresh, setFresh] = createSignal(!known().length),
+    [fresh, setFresh] = createSignal(!buyers().length),
     [where, setWhere] = createSignal(""),
     weekly = () => there(here().products).filter((x) => x.weekly),
     // it's called what they are, until somebody says otherwise
     called = () =>
-      known().find((i) => i.name === who()[0])?.title ??
+      buyers().find((i) => i.name === who()[0])?.title ??
       where()
         .trim()
         .replace(/^https?:\/\/|^www\./g, "")
@@ -81,8 +260,8 @@ export const NewSpace = (p: { onClose: () => void }) => {
         .replace(/^\p{L}/u, (c) => c.toUpperCase());
   return (
     <Ask
-      title="New space"
-      does="Make it"
+      title={uiText("New space")}
+      submit={uiText("Make it")}
       class="space"
       onClose={p.onClose}
       onDo={async ({ name, about, ...on }) => {
@@ -108,9 +287,9 @@ export const NewSpace = (p: { onClose: () => void }) => {
       }}
     >
       <fieldset>
-        <legend>Who is it for?</legend>
+        <legend>{uiText("Who is it for?")}</legend>
         <div class="whom">
-          <For each={known()}>
+          <For each={buyers()}>
             {(i) => (
               <button
                 type="button"
@@ -123,36 +302,40 @@ export const NewSpace = (p: { onClose: () => void }) => {
             )}
           </For>
           <button type="button" aria-pressed={yes(fresh())} onClick={() => setFresh((x) => !x)}>
-            <span class="logo">
+            <Logo>
               <Icon name="plus" />
-            </span>
-            <b class="cut">Somebody new</b>
+            </Logo>
+            <b class="cut">{uiText("Somebody new")}</b>
           </button>
         </div>
         <Show when={fresh()}>
-          <input
-            aria-label="Where they are online, or their name"
+          <Input
+            aria-label={uiText("Where they are online, or their name")}
             placeholder="acme.com, a social account, or just their name"
             autocomplete="off"
             value={where()}
             ref={(f) => queueMicrotask(() => f.focus())}
             onInput={(e) => setWhere(e.currentTarget.value)}
           />
-          <small>With a link, raea finds their logo, colours and what they do.</small>
+          <small>{uiText("With a link, raea finds their logo, colours and what they do.")}</small>
         </Show>
       </fieldset>
-      <Field name="Name">
+      <Field label={uiText("Name")}>
         <input name="name" placeholder={called() || "What to call it"} autocomplete="off" />
       </Field>
-      <Field name="What it’s for">
-        <textarea name="about" rows="2" placeholder="Can be left empty" />
+      <Field label={uiText("What it’s for")}>
+        <textarea name="about" rows="2" placeholder={uiText("Can be left empty")} />
       </Field>
       <Show when={weekly().length}>
-        <div class="rows">
+        <Rows>
           <For each={weekly()}>
-            {(x) => <Switch title={`${x.title} every Monday`} says={x.makes} name={x.name} on />}
+            {(x) => (
+              <Row control title={`${x.title} every Monday`} note={x.makes}>
+                <Switch name={x.name} value />
+              </Row>
+            )}
           </For>
-        </div>
+        </Rows>
       </Show>
     </Ask>
   );
@@ -171,22 +354,22 @@ export const Looking = (p: { identity: Identity }) => (
         when={busy(j())}
         fallback={
           <Show when={j().state === "failed"}>
-            <div class="rows" role="status">
+            <Rows role="status">
               <Row lead={<Icon name="alert" />} title={j().said.split("\n\n").at(-1)}>
-                <Button onClick={() => void again(p.identity)}>Try again</Button>
+                <Button onClick={() => void again(p.identity)}>{uiText("Try again")}</Button>
               </Row>
-            </div>
+            </Rows>
           </Show>
         }
       >
-        <div class="rows" role="status">
+        <Rows role="status">
           <Row
             lead={<Cat of={p.identity.name} live={j().state === "running"} />}
             title={j().said.split("\n\n").at(-1) || (here().paused ? "Work is paused" : "Starting")}
           >
-            <IconButton icon="stop" name="Stop" onClick={() => void act(stop(j().id))} />
+            <IconButton icon="stop" label={uiText("Stop")} onClick={() => void act(stop(j().id))} />
           </Row>
-        </div>
+        </Rows>
       </Show>
     )}
   </Show>
@@ -195,21 +378,21 @@ export const Looking = (p: { identity: Identity }) => (
 export const More = (p: { identity: Identity }) => (
   <IconButton
     icon="more"
-    name="More"
+    label={uiText("More")}
     onClick={(e) => {
       const i = p.identity;
-      choices(e, [
+      menu(e, [
         [
           one(i.link) && {
-            name: "Look again",
+            label: uiText("Look again"),
             icon: "restore",
-            run: () => void again(i),
+            onPick: () => void again(i),
           },
           {
-            name: "Remove",
+            label: uiText("Remove"),
             icon: "trash",
             danger: true,
-            run: () => {
+            onPick: () => {
               go("~library", "identities");
               void away(["identities", i.name, "identity.md"], `${i.title} was removed`);
             },
@@ -232,25 +415,23 @@ const FIELDS = [
 ] as const;
 /** What it says of itself in a line each, which anyone can put right. */
 export const Kit = (p: { identity: Identity }) => (
-  <Part title="Details">
+  <Section title={uiText("Details")}>
     <div class="kit">
       <For each={FIELDS}>
         {([k, name]) => (
           <label>
             <span>{name}</span>
-            <input
+            <Input
               value={one(p.identity[k]) ?? ""}
-              placeholder="Not known"
+              placeholder={uiText("Not known")}
               autocomplete="off"
-              onChange={(e) =>
-                void put(["identities", p.identity.name, "identity.md"], k, e.currentTarget.value)
-              }
+              onChange={(text) => void put(["identities", p.identity.name, "identity.md"], k, text)}
             />
           </label>
         )}
       </For>
     </div>
-  </Part>
+  </Section>
 );
 
 const CITED = /\[((?:tiktok|instagram|youtube|ads)-[\w-]+)\]/g;
@@ -293,15 +474,15 @@ export function Findings(p: { identity: Identity }) {
   return (
     <>
       <Show when={shown(false).length + shown(true).length}>
-        <Part title="What did best">
+        <Section title={uiText("What did best")}>
           <Show when={shown(false).length && shown(true).length}>
-            <Seg
-              name="What to look at"
-              at={ads() ? "ads" : "posts"}
-              onPick={(x) => setAds(x === "ads")}
-              of={[
-                { is: "posts", says: "Posts", n: shown(false).length },
-                { is: "ads", says: "Ads", n: shown(true).length },
+            <Segment
+              label={uiText("What to look at")}
+              value={ads() ? "ads" : "posts"}
+              onChange={(x) => setAds(x === "ads")}
+              items={[
+                { id: "posts", label: uiText("Posts"), count: shown(false).length },
+                { id: "ads", label: uiText("Ads"), count: shown(true).length },
               ]}
             />
           </Show>
@@ -315,12 +496,12 @@ export function Findings(p: { identity: Identity }) {
               )}
             </For>
           </div>
-        </Part>
+        </Section>
       </Show>
       <div class="found">
         <For each={read().parts} keyed={(x) => x.name}>
           {(part) => (
-            <Part title={part().name}>
+            <Section title={part().name}>
               <ul>
                 <For each={part().lines}>
                   {(l) => (
@@ -342,7 +523,7 @@ export function Findings(p: { identity: Identity }) {
                   )}
                 </For>
               </ul>
-            </Part>
+            </Section>
           )}
         </For>
       </div>

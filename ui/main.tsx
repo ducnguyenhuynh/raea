@@ -19,6 +19,7 @@ import {
 } from "./api.ts";
 import { Engine } from "./flow.tsx";
 import { Files } from "./files.tsx";
+import { uiText, installLang } from "./lang.ts";
 import { Learning } from "./learning.tsx";
 import { NewSpace } from "./identity.tsx";
 import { About, Library, mark } from "./library.tsx";
@@ -26,20 +27,23 @@ import { Fill, New } from "./new.tsx";
 import {
   Ask,
   Button,
-  choices,
   Icon,
   IconButton,
   type IconName,
+  Input,
   Logo,
+  menu,
+  Menu,
   None,
   onKeys,
-  Said,
-  Tips,
+  Toast,
+  Tooltip,
 } from "./parts.tsx";
 import { Project } from "./project.tsx";
+import { Admin, Screen, screenIcon } from "./screens.tsx";
 import { Search } from "./search.tsx";
 import { Settings } from "./settings.tsx";
-import { Projects, Waits } from "./space.tsx";
+import { Projects, Sent, Waits } from "./space.tsx";
 
 const read = () =>
   location.hash
@@ -89,27 +93,32 @@ function Rail() {
       </button>
     );
   return (
-    <nav class={["rail", { open: open() }]} aria-label="Workspace">
+    <nav class={["rail", { open: open() }]} data-tip-side="right" aria-label={uiText("Workspace")}>
       <header>
         <button
           type="button"
           class="workspace"
-          aria-label={`Workspace: ${here().name}`}
+          aria-label={uiText(`Workspace: ${here().name}`)}
           onClick={(e) =>
-            choices(e, [
+            menu(e, [
               here().workspaces.map((w) => ({
-                name: w.name,
-                logo: { src: w.logo, name: w.name },
+                label: w.name,
+                lead: () => <Logo src={w.logo} name={w.name} />,
                 hint: w.here ? "✓" : undefined,
-                run: () => {
+                onPick: () => {
                   if (!w.here) location.href = w.at;
                 },
               })),
               [
+                !!here().screens.runs && {
+                  label: uiText("Admin"),
+                  icon: "lock",
+                  onPick: () => go("~admin"),
+                },
                 here().workspaces.length > 0 && {
-                  name: "New workspace",
+                  label: uiText("New workspace"),
                   icon: "plus",
-                  run: () => setMaking("workspace"),
+                  onPick: () => setMaking("workspace"),
                 },
               ],
             ])
@@ -121,24 +130,44 @@ function Rail() {
         </button>
         <IconButton
           icon={open() ? "fold" : "unfold"}
-          name={open() ? "Close the sidebar" : "Open the sidebar"}
+          label={open() ? uiText("Close the sidebar") : uiText("Open the sidebar")}
           onClick={() => setWide(!open())}
         />
       </header>
-      <Line name="Search" icon="search" go={() => setMaking("search")} />
-      <Line name="All projects" icon="layers" on={!at()[0]} go={() => go("")} />
+      <Line name={uiText("Search")} icon="search" go={() => setMaking("search")} />
+      <Line name={uiText("All projects")} icon="layers" on={!at()[0]} go={() => go("")} />
       <div class="stack">
         <For each={there(here().spaces)} keyed={(s) => s.name}>
           {(s) => (
             <Line name={s().title} space={s()} on={s().name === at()[0]} go={() => go(s().name)} />
           )}
         </For>
-        <Line name="New space" icon="plus" go={newSpace} />
+        <Line name={uiText("New space")} icon="plus" go={newSpace} />
       </div>
-      <Line name="Engine" icon="engine" on={at()[0] === "~engine"} go={() => go("~engine")} />
-      <Line name="Library" icon="library" on={at()[0] === "~library"} go={() => go("~library")} />
+      <For each={here().screens.of} keyed={(s) => s.id}>
+        {(s) => (
+          <Line
+            name={s().title}
+            icon={screenIcon(s().icon)}
+            on={at()[0] === "~screen" && at()[1] === s().id}
+            go={() => go("~screen", s().id)}
+          />
+        )}
+      </For>
       <Line
-        name="Settings"
+        name={uiText("Engine")}
+        icon="engine"
+        on={at()[0] === "~engine"}
+        go={() => go("~engine")}
+      />
+      <Line
+        name={uiText("Library")}
+        icon="library"
+        on={at()[0] === "~library"}
+        go={() => go("~library")}
+      />
+      <Line
+        name={uiText("Settings")}
         icon="settings"
         on={at()[0] === "~settings"}
         go={() => go("~settings")}
@@ -158,12 +187,20 @@ function App() {
     <>
       <Switch fallback={<Inside />}>
         <Match when={here().form}>{(f) => <Asked title={f().title} />}</Match>
+        <Match when={here().signed}>
+          <main class="guest">
+            <Loading>
+              <Theirs />
+            </Loading>
+          </main>
+        </Match>
         <Match when={here().guest}>
           <Guest />
         </Match>
       </Switch>
-      <Said />
-      <Tips />
+      <Menu />
+      <Toast />
+      <Tooltip />
     </>
   );
 }
@@ -174,7 +211,7 @@ function Asked(p: { title: string }) {
   return (
     <main class="guest">
       {sent() ? (
-        <None does={<Button onClick={() => setSent(false)}>Send another</Button>}>
+        <None action={<Button onClick={() => setSent(false)}>{uiText("Send another")}</Button>}>
           Sent. {here().name} has it, and will be in touch if anything’s missing.
         </None>
       ) : (
@@ -186,6 +223,29 @@ function Asked(p: { title: string }) {
         />
       )}
     </main>
+  );
+}
+/** Somebody at a client, signed in: everything they were sent, and one of them once it's opened. */
+function Theirs() {
+  const space = () => here().spaces.find((s) => s.name === at()[0]),
+    project = () => space()?.projects.find((x) => x.name === at()[1])?.name,
+    was = last(space);
+  return (
+    <Show
+      when={project()}
+      keyed
+      fallback={at()[0] === "~screen" ? <Screen id={at()[1]} onBack={() => go("")} /> : <Sent />}
+    >
+      {(name) => (
+        <Project
+          space={was()!}
+          name={name}
+          video={at()[2]}
+          onVideo={(id) => go(at()[0], name, id)}
+          onBack={() => go("")}
+        />
+      )}
+    </Show>
   );
 }
 /** One project, for whoever it was made for. */
@@ -208,8 +268,8 @@ function Guest() {
       </main>
       <Show when={!called()}>
         <Ask
-          title="What’s your name?"
-          does="Continue"
+          title={uiText("What’s your name?")}
+          submit={uiText("Continue")}
           onClose={() => called() || call("Guest")}
           onDo={async ({ name }) => {
             localStorage.setItem("called", name.trim());
@@ -217,13 +277,13 @@ function Guest() {
           }}
         >
           <p>So {here().name} knows who’s talking.</p>
-          <input
+          <Input
             name="name"
             autofocus
             required
             maxlength="40"
-            aria-label="Name"
-            placeholder="Name"
+            aria-label={uiText("Name")}
+            placeholder={uiText("Name")}
             autocomplete="name"
           />
         </Ask>
@@ -251,6 +311,12 @@ function Inside() {
           <Switch fallback={<Projects spaces={here().spaces} />}>
             <Match when={at()[0] === "~settings"}>
               <Settings at={at()[1]} of={at()[2]} />
+            </Match>
+            <Match when={at()[0] === "~admin" && here().screens.runs}>
+              <Admin of={at()[1]} id={at()[2]} />
+            </Match>
+            <Match when={at()[0] === "~screen" && `${at()[1]}/${at()[2] ?? ""}`} keyed>
+              {(which) => <Screen id={which.split("/")[0]} n={which.split("/")[1] || undefined} />}
             </Match>
             <Match when={at()[0] === "~engine"}>
               <Engine fresh={at()[1] === "~new"} />
@@ -293,17 +359,17 @@ function Inside() {
       {making() === "search" && <Search onClose={() => setMaking()} />}
       <Show when={making() === "workspace"}>
         <Ask
-          title="New workspace"
-          does="Create"
+          title={uiText("New workspace")}
+          submit={uiText("Create")}
           onClose={() => setMaking()}
           onDo={({ name }) => newWorkspace(name)}
         >
-          <input
+          <Input
             name="name"
             autofocus
             required
-            aria-label="Name"
-            placeholder="Name"
+            aria-label={uiText("Name")}
+            placeholder={uiText("Name")}
             autocomplete="off"
           />
         </Ask>
@@ -320,3 +386,4 @@ render(
   ),
   document.body,
 );
+installLang();

@@ -1,10 +1,13 @@
 // Works beside the rest of raea: listens to a file once, for its words where nobody gave them, whose voice says each
 // sentence, and what else is heard. Groq's Whisper has the words where there's a key, and nothing stands in for it; with
-// none, Parakeet does, on this computer. Times are in seconds until read.ts has put them right.
+// none, TinyASR does, on this computer. Times are in seconds until read.ts has put them right.
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "../path.ts";
 import { align } from "./align.ts";
+import { fft } from "./fft.ts";
+export { fft };
+import { tiny } from "./tiny.ts";
 import { ffmpeg, probe, samples } from "../ffmpeg.ts";
 import { has, outside } from "../outside.ts";
 import { isMainThread, parentPort, workerData } from "node:worker_threads";
@@ -149,100 +152,6 @@ async function whisper(file: string, ums: boolean): Promise<Raw[]> {
   }
 }
 
-async function parakeet(x: Float32Array): Promise<Raw[]> {
-  const [mel, encoder, decoder, list] = [
-      await session("parakeet-mel.onnx"),
-      await session("parakeet-encoder.onnx"),
-      await session("parakeet-decoder.onnx"),
-      await model("parakeet-vocab.txt"),
-    ],
-    vocab = readFileSync(list, "utf8")
-      .trim()
-      .split("\n")
-      .map((l) => l.slice(0, l.lastIndexOf(" "))),
-    NONE = vocab.length - 1,
-    STEP = 0.08,
-    out: Raw[] = [];
-  const top = (p: Float32Array, a: number, b: number) => {
-    let best = a;
-    for (let k = a + 1; k < b; k++) if (p[k] > p[best]) best = k;
-    return best - a;
-  };
-  for (const [at, piece] of pieces(x, 40 * HZ)) {
-    const heard = await mel.run({
-        waveforms: tensor(piece, [1, piece.length]),
-        waveforms_lens: tensor(BigInt64Array.of(BigInt(piece.length)), [1]),
-      }),
-      {
-        outputs: {
-          data,
-          dims: [, wide, long],
-        },
-      } = await encoder.run({ audio_signal: heard.features, length: heard.features_lens });
-    let a = tensor(new Float32Array(1280), [2, 1, 640]),
-      b = a,
-      last = NONE,
-      here = 0;
-    for (let i = 0; i < long; ) {
-      const now = Float32Array.from({ length: wide }, (_, k) => data[k * long + i]),
-        r = await decoder.run({
-          encoder_outputs: tensor(now, [1, wide, 1]),
-          targets: tensor(Int32Array.of(last), [1, 1]),
-          target_length: tensor(Int32Array.of(1), [1]),
-          input_states_1: a,
-          input_states_2: b,
-        }),
-        p = r.outputs.data;
-      // it says a piece of a word, or nothing, and how many steps that took
-      const said = top(p, 0, NONE + 1),
-        steps = top(p, NONE + 1, p.length),
-        from = at + i * STEP,
-        to = from + Math.max(1, steps) * STEP;
-      if (said !== NONE) {
-        const t = vocab[said];
-        if (t.startsWith("▁") || !out.length) out.push({ text: t.replace("▁", ""), from, to });
-        else {
-          const w = out.at(-1)!;
-          w.text += t;
-          if (/[\p{L}\p{N}]/u.test(t)) w.to = to;
-        }
-        last = said;
-        a = r.output_states_1;
-        b = r.output_states_2;
-      }
-      if (steps || said === NONE || ++here > 9) {
-        i += Math.max(1, steps);
-        here = 0;
-      }
-    }
-  }
-  return out;
-}
-
-/** How much of each pitch there is, worked out in place. */
-export function fft(re: Float64Array, im: Float64Array) {
-  const n = re.length;
-  for (let i = 1, j = 0; i < n; i++) {
-    let k = n >> 1;
-    for (; j & k; k >>= 1) j ^= k;
-    j ^= k;
-    if (i < j) [re[i], re[j]] = [re[j], re[i]];
-  }
-  for (let z = 1; z < n; z *= 2)
-    for (let k = 0; k < z; k++) {
-      const c = Math.cos((Math.PI * k) / z),
-        d = -Math.sin((Math.PI * k) / z);
-      for (let p = k; p < n; p += 2 * z) {
-        const q = p + z,
-          a = re[q] * c - im[q] * d,
-          b = re[q] * d + im[q] * c;
-        re[q] = re[p] - a;
-        im[q] = im[p] - b;
-        re[p] += a;
-        im[p] += b;
-      }
-    }
-}
 /** 80 bands of loudness every 10 ms, less their average, as the voice model was taught on. */
 function bands(x: Float32Array): [Float32Array, number] {
   const mel = (f: number) => 1127 * Math.log(1 + f / 700),
@@ -360,38 +269,44 @@ async function voices(x: Float32Array, words: Raw[]): Promise<Heard["voices"]> {
 const DULL =
   /speech|conversation|narration|babbling|silence|^inside|^outside|noise|^sound effect|^animal$|^domestic animals|^livestock|^wild animals|^hands$|^breathing$|^sigh$|cry|whimper|child/i;
 /** How sure it is of each kind of sound, about twice a second. */
-async function* kinds(x: Float32Array): AsyncGenerator<[from: number, sure: Float32Array]> {
-  const yamnet = await session("yamnet.onnx"),
+export async function* kinds(
+  x: Float32Array,
+  loaded?: Awaited<ReturnType<typeof session>>,
+): AsyncGenerator<[from: number, sure: Float32Array, embedding: Float32Array]> {
+  const yamnet = loaded ?? (await session("yamnet.onnx")),
     HOP = 7680,
     MANY = 125;
   for (let a = 0; a + HOP <= x.length; a += MANY * HOP) {
-    const {
-      data,
-      dims: [n],
-    } = (
-      Object.values(
-        await yamnet.run({
-          [yamnet.inputNames[0]]: tensor(x.slice(a, a + MANY * HOP + HOP), [
-            Math.min(x.length - a, MANY * HOP + HOP),
-          ]),
-        }),
-      ) as any[]
-    ).find((t) => t.dims.at(-1) === 521);
-    for (let i = 0; i < Math.min(n, MANY); i++)
-      yield [a / HZ + i * 0.48, data.subarray(i * 521, (i + 1) * 521)];
+    const input = x.slice(a, a + (MANY + 1) * HOP);
+    const outputs = Object.values(
+      await yamnet.run({
+        [yamnet.inputNames[0]]: tensor(input, [input.length]),
+      }),
+    ) as { data: Float32Array; dims: number[] }[];
+    const scores = outputs.find((t) => t.dims.at(-1) === 521)!,
+      embeddings = outputs.find((t) => t.dims.at(-1) === 1024)!;
+    for (let i = 0; i < Math.min(scores.dims[0], MANY); i++)
+      yield [
+        a / HZ + i * 0.48,
+        scores.data.subarray(i * 521, (i + 1) * 521),
+        embeddings.data.subarray(i * 1024, (i + 1) * 1024),
+      ];
   }
 }
+export async function soundNames() {
+  return readFileSync(await model("yamnet-names.csv"), "utf8")
+    .trim()
+    .split("\n")
+    .slice(1)
+    .map((l) =>
+      l
+        .replace(/^\d+,[^,]+,/, "")
+        .replaceAll('"', "")
+        .trim(),
+    );
+}
 async function sounds(x: Float32Array): Promise<Heard["sounds"]> {
-  const names = readFileSync(await model("yamnet-names.csv"), "utf8")
-      .trim()
-      .split("\n")
-      .slice(1)
-      .map((l) =>
-        l
-          .replace(/^\d+,[^,]+,/, "")
-          .replaceAll('"', "")
-          .trim(),
-      ),
+  const names = await soundNames(),
     out: Heard["sounds"] = [];
   for await (const [from, sure] of kinds(x)) {
     // under talk it's less to be believed
@@ -425,7 +340,7 @@ export async function listen(path: string, told?: Raw[]): Promise<Heard> {
   try {
     const x = await samples(path, { rate: HZ });
     if (!told) {
-      out.words = await (has("groq") ? groq(x) : parakeet(x));
+      out.words = await (has("groq") ? groq(x) : tiny(x));
       out.words = await align(x, out.words);
     }
     out.sounds = await sounds(x);

@@ -1,5 +1,6 @@
 // How work comes in: somebody here asks, or a day does, or another app, or somebody outside with the link to a form. Each
 // is a page in workflow/starts, read and changed right here.
+import { uiText } from "./lang.ts";
 import { For, Show } from "solid-js";
 import type { Product } from "../sdk/edit/steps.ts";
 import type { Start } from "../sdk/starts.ts";
@@ -11,15 +12,16 @@ import {
   AppLogo,
   away,
   Button,
-  choices,
   Field,
-  Fill,
   Icon,
   IconButton,
   type IconName,
-  Part,
-  put as putIn,
+  Input,
+  menu,
   Row,
+  Rows,
+  Section,
+  put as putIn,
 } from "./parts.tsx";
 
 const DAYS: Record<string, string> = {
@@ -104,20 +106,23 @@ export function Starts(p: { of: Product; onAt: (name: string) => void }) {
     );
   };
   return (
-    <Part title="Starts by itself">
-      <div class="rows">
+    <Section title={uiText("Starts by itself")}>
+      <Rows>
         <For
           each={there(here().starts).filter((s) => s.product === p.of.name)}
           keyed={(s) => s.name}
           fallback={
-            <Row title="Only when asked" says="A day, another app or a form can start it too" />
+            <Row
+              title={uiText("Only when asked")}
+              note={uiText("A day, another app or a form can start it too")}
+            />
           }
         >
           {(s) => (
             <Row
               lead={<Lead of={s()} />}
               title={s().title}
-              says={
+              note={
                 s().wrong ? (
                   <span class="wrong">{s().wrong}</span>
                 ) : (
@@ -128,30 +133,30 @@ export function Starts(p: { of: Product; onAt: (name: string) => void }) {
             />
           )}
         </For>
-      </div>
+      </Rows>
       <Button
         icon="plus"
         onClick={(e) =>
-          choices(e, [
+          menu(e, [
             (["every", "link"] as Kind[]).map((k) => ({
-              name: KINDS[k][0],
+              label: KINDS[k][0],
               icon: KINDS[k][1],
-              run: () => add(k),
+              onPick: () => add(k),
             })),
             // the ones from apps are of those that are connected
             ...(here().apps
               ? [
                   here().apps!.map((a) => ({
-                    name: `From ${a.name}`,
-                    app: a.id,
-                    run: () =>
+                    label: `From ${a.name}`,
+                    lead: () => <AppLogo of={a.id} />,
+                    onPick: () =>
                       a.id === "clickup" || a.id === "slack" ? add(a.id) : add("app", a.id),
                   })),
                   [
                     {
-                      name: "Connect another app",
+                      label: uiText("Connect another app"),
                       icon: "plug" as const,
-                      run: () => go("~settings", "apps"),
+                      onPick: () => go("~settings", "apps"),
                     },
                   ],
                 ]
@@ -161,7 +166,7 @@ export function Starts(p: { of: Product; onAt: (name: string) => void }) {
       >
         Add a way
       </Button>
-    </Part>
+    </Section>
   );
 }
 /** One way in, to change. Every field is written as soon as it's left. */
@@ -183,7 +188,11 @@ export function One(p: { of: Start & { wrong?: string }; onBack: () => void }) {
       of: { name: string; title: string }[],
       none?: string,
     ) => (
-      <select value={value ?? ""} onChange={(e) => put(name, e.currentTarget.value)}>
+      <select
+        class="raea-input"
+        value={value ?? ""}
+        onChange={(e) => put(name, e.currentTarget.value)}
+      >
         {none && <option value="">{none}</option>}
         <For each={of}>{(x) => <option value={x.name}>{x.title}</option>}</For>
       </select>
@@ -191,7 +200,7 @@ export function One(p: { of: Start & { wrong?: string }; onBack: () => void }) {
   return (
     <>
       <h2 class="named across">
-        <IconButton icon="back" name="Back" onClick={p.onBack} />
+        <IconButton icon="back" label={uiText("Back")} onClick={p.onBack} />
         {p.of.title}
       </h2>
       <p class={{ wrong: !!p.of.wrong }}>{p.of.wrong || says(p.of)}</p>
@@ -202,10 +211,12 @@ export function One(p: { of: Start & { wrong?: string }; onBack: () => void }) {
           well.
         </small>
       </Show>
-      <Fill name="Name" value={p.of.title} must onPut={(t) => put("name", t)} />
+      <Field label={uiText("Name")}>
+        <Input value={p.of.title} required onChange={(t) => put("name", t)} />
+      </Field>
       <Show when={kind() === "every"}>
         <div class="two">
-          <Field name="Day">
+          <Field label={uiText("Day")}>
             <select
               value={when(p.of)[0]}
               onChange={(e) => put("every", `${e.currentTarget.value} ${when(p.of)[1]}`)}
@@ -213,45 +224,52 @@ export function One(p: { of: Start & { wrong?: string }; onBack: () => void }) {
               <For each={Object.entries(DAYS)}>{([d, t]) => <option value={d}>{t}</option>}</For>
             </select>
           </Field>
-          <Fill
-            name="Time"
-            type="time"
-            value={when(p.of)[1]}
-            must
-            onPut={(t) => put("every", `${when(p.of)[0]} ${t}`)}
-          />
+          <Field label={uiText("Time")}>
+            <Input
+              type="time"
+              value={when(p.of)[1]}
+              required
+              onChange={(t) => put("every", `${when(p.of)[0]} ${t}`)}
+            />
+          </Field>
         </div>
       </Show>
       <Show when={kind() === "clickup"}>
-        <Fill
-          name="ClickUp list"
-          placeholder="The list’s link"
-          value={p.of.from?.[0].slice(8)}
-          onPut={(t) => put("from", listed([`clickup ${t.trim()}`, p.of.from?.[1] ?? "Ready"]))}
-        />
-        <Fill
-          name="When a task is"
-          value={p.of.from?.[1]}
-          onPut={(t) => put("from", listed([p.of.from?.[0] ?? "clickup", t.trim()]))}
-        />
+        <Field label={uiText("ClickUp list")}>
+          <Input
+            placeholder={uiText("The list’s link")}
+            value={p.of.from?.[0].slice(8)}
+            onChange={(t) =>
+              put("from", listed([`clickup ${t.trim()}`, p.of.from?.[1] ?? "Ready"]))
+            }
+          />
+        </Field>
+        <Field label={uiText("When a task is")}>
+          <Input
+            value={p.of.from?.[1]}
+            onChange={(t) => put("from", listed([p.of.from?.[0] ?? "clickup", t.trim()]))}
+          />
+        </Field>
       </Show>
       {kind() === "slack" && (
-        <Fill
-          name="Slack channel"
-          placeholder="#briefs"
-          value={p.of.from?.[1]}
-          onPut={(t) => put("from", listed(["slack", t.trim()]))}
-        />
+        <Field label={uiText("Slack channel")}>
+          <Input
+            placeholder="#briefs"
+            value={p.of.from?.[1]}
+            onChange={(t) => put("from", listed(["slack", t.trim()]))}
+          />
+        </Field>
       )}
       <Show when={kind() === "app"}>
-        <Fill
-          name={`What to look for in ${nameOf(p.of.from?.[0])}`}
-          rows={2}
-          placeholder="Rows in the Briefs table marked Ready"
-          value={p.of.look}
-          must
-          onPut={(t) => void act(learnt(t.trim()), "raea is working out how to look for it")}
-        />
+        <Field label={`What to look for in ${nameOf(p.of.from?.[0])}`}>
+          <Input
+            rows={2}
+            placeholder="Rows in the Briefs table marked Ready"
+            value={p.of.look}
+            required
+            onChange={(t) => void act(learnt(t.trim()), "raea is working out how to look for it")}
+          />
+        </Field>
         <Show when={finding()}>
           <p class="line" aria-live="polite">
             {lately(finding()) || "Working out how to look for it"}
@@ -259,20 +277,19 @@ export function One(p: { of: Start & { wrong?: string }; onBack: () => void }) {
         </Show>
       </Show>
       <div class="two">
-        <Field name="It starts">
+        <Field label={uiText("It starts")}>
           {pick("product", p.of.product, there(here().products), "Anything")}
         </Field>
-        <Field name="For">
+        <Field label={uiText("For")}>
           {pick("space", p.of.space, there(here().spaces), p.of.space ? undefined : "Choose")}
         </Field>
       </div>
-      <Field name="Who raea asks">{pick("by", p.of.by, there(here().people), "Nobody")}</Field>
-      <Fill
-        name={kind() === "every" ? "What to make each time" : "What raea’s told each time"}
-        rows={5}
-        value={p.of.text}
-        onPut={(t) => void act(say(t, ...at()))}
-      />
+      <Field label={uiText("Who raea asks")}>
+        {pick("by", p.of.by, there(here().people), "Nobody")}
+      </Field>
+      <Field label={kind() === "every" ? "What to make each time" : "What raea’s told each time"}>
+        <Input rows={5} value={p.of.text} onChange={(t) => void act(say(t, ...at()))} />
+      </Field>
       <Button
         kind="ghost"
         icon="archive"

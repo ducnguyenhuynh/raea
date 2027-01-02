@@ -1,9 +1,10 @@
 // raea in a browser: the same scene, stepped the same way, a little ahead of a clock that's the sound's own. It runs in a
 // frame with no way out but files.ts, and does what the page around it asks: load, play, pause, seek.
+import { isFoley } from "../foley";
 import type { Film } from "../index";
 import type { Event } from "../input";
 import { world } from "../scene";
-import { limiter, load as hear, mixer, RATE, ready } from "../sound";
+import { limiter, load as hear, mixer, playingAfter, RATE, ready } from "../sound";
 import { prepare, rehearse, stage } from "../stage";
 import type { Bundle } from "./build";
 import { samples } from "./seams/ffmpeg";
@@ -26,6 +27,7 @@ type Playing = {
   /** the frame the scene is at */
   at: number;
   sound?: AudioBuffer;
+  mixing?: boolean;
 };
 const speaker = new AudioContext({ sampleRate: RATE, latencyHint: "playback" }),
   loud = new GainNode(speaker);
@@ -116,7 +118,7 @@ async function go(p: Playing, to: number) {
     p.live = await stage(p.film, undefined, p.known?.depth);
     p.at = -1;
   }
-  while (p.at < to - 1) p.live.skip(++p.at);
+  while (p.at < to - 1) await p.live.skip(++p.at);
   near(to, 1.5);
   await p.live.step(++p.at);
 }
@@ -155,9 +157,14 @@ async function take(bundle: Bundle) {
       gone: (of: string) => bundle.project!.gone[of] ?? `there's nothing to follow in ${of}`,
     },
   };
-  const url = URL.createObjectURL(new Blob([bundle.code], { type: "text/javascript" })),
-    { default: film } = (await import(/* webpackIgnore: true */ url)) as { default: Film };
-  URL.revokeObjectURL(url);
+  const code = async () => {
+      const url = URL.createObjectURL(new Blob([bundle.code], { type: "text/javascript" })),
+        its = (await import(/* webpackIgnore: true */ url)) as { default: Film };
+      URL.revokeObjectURL(url);
+      return its.default;
+    },
+    film = await code();
+  if (film.frames) film.dry = await code();
   lap("code");
   await prepare(film, bundle.models);
   lap("fonts");
@@ -205,17 +212,19 @@ async function sounds(p: Playing) {
   if (on !== p || !p.known?.heard.length) return;
   const t = performance.now(),
     heard = await Promise.all(
-      p.known.heard.map(async ({ props, from, volume, kind }) => {
-        const { src, start, loop, stretch } = props;
+      p.known.heard.map(async ({ props, from, volume, kind, controls }) => {
+        const { src, start, loop, stretch, align } = props;
         return {
           props: {
-            src: typeof src === "string" ? src : { sound: await hear(src) },
+            src: typeof src === "string" || isFoley(src) ? src : { sound: await hear(src) },
             start,
             loop,
+            align: align && { ...align },
             stretch: stretch && { ...stretch },
           },
           from,
           volume,
+          controls,
           kind,
         };
       }),
@@ -268,7 +277,15 @@ async function ahead() {
       // one that's been drawn ahead is as good as there
       for (const d of waiting.splice(0, have < 0 ? Infinity : have)) back(d);
       first = { ...w, t };
-      if (w.bundle && on) made = sounds(on).catch(wrong);
+      if (w.bundle && on) {
+        const film = on;
+        film.mixing = !!film.known?.heard.length;
+        made = sounds(film)
+          .catch(wrong)
+          .finally(() => {
+            film.mixing = false;
+          });
+      }
       continue;
     }
     if (!on || next >= on.frames || !room()) {
@@ -325,7 +342,7 @@ async function played(p: Playing, f: number) {
   }
   for (const h of world.heard) if (!h.sound) await ready(h);
   const [l, r] = join(blend(f, world.heard));
-  world.heard = world.heard.filter((h) => !h.ended || h.from + h.volume.length > f + 1);
+  world.heard = playingAfter(world.heard, f);
   if (!l.length || !playing) return;
   const b = new AudioBuffer({ length: l.length, numberOfChannels: 2, sampleRate: RATE });
   b.copyToChannel(l as Float32Array<ArrayBuffer>, 0);
@@ -348,19 +365,28 @@ function tick(now = performance.now()) {
   before = now;
   if (gap > 1) every = gap < every ? gap : every + (Math.min(gap, 50) - every) / 60;
   if (!on) return;
-  if (!playing && shown >= 0) return;
-  if (playing && !rolling) {
+  // A first frame and seeks stay available while a film mixes. Muted playback
+  // and games can advance immediately, even if a recording is still loading.
+  const starting = playing && (!on.mixing || loud.gain.value === 0);
+  if (!rolling && !starting && shown >= 0) return;
+  if (!rolling && starting) {
     // it starts once there's something to go on with
     const enough = Math.min(on.known ? 4 : 1, on.frames - (waiting[0]?.frame ?? 0));
     if (waiting.length < enough && shown < 0) return;
-    const from = waiting[0]?.frame ?? shown,
+    const from = on.sound && shown >= 0 ? shown : (waiting[0]?.frame ?? shown),
       began = heard(now);
     if (speaker.state === "running" && drift === undefined) return;
     // frames change halfway between two times the screen is ready, so one a little early or late finds the same frame
     rolling = { from, began: began - every / 2000 };
-    if (on.known) speak();
+    if (on.sound) {
+      // Give the device time to schedule the opening sample. Starting the clock
+      // in the past would skip that attack as if playback had already begun.
+      rolling.began = Math.max(rolling.began, speaker.currentTime + 0.01);
+      speak();
+    }
   }
   const f = rolling ? Math.floor(due(now)) : Infinity;
+  if (rolling && f < rolling.from) return;
   while (waiting.length > 1 && waiting[1].frame <= f && there(waiting[1]) && rolling) {
     counts.late++;
     back(waiting.shift()!);
@@ -439,6 +465,7 @@ answers({
     buffered: waiting.length,
     speaker: speaker.state,
     sound: on?.sound?.duration,
+    mixing: !!on?.mixing,
     heap: (performance as any).memory?.usedJSHeapSize,
     ...counts,
     ...spent,

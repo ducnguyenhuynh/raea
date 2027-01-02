@@ -11,6 +11,7 @@ import {
   utimesSync,
   writeFileSync,
 } from "node:fs";
+import { isFoley } from "./foley";
 import type { Info, Planned } from "./footage";
 import type { Film } from "./index";
 import type { Piece } from "./live";
@@ -102,23 +103,41 @@ const frameAt = ({ times }: Info, seconds: number) => {
 /** What everything in a film rests on: raea itself, and its size. */
 const base = ({ width, height, fps = 30, fonts = [] }: Film) =>
   hash((globalThis as any).raea?.made ?? "", width, height, fps, fonts.map(stamp));
+/** Inputs a scene can read without importing a file, including a selected table row. */
+function variant() {
+  const { project, factors } = (globalThis as any).raea ?? {};
+  return [{ ...project?.factors, ...factors }, project?.given, project?.identity, project?.cast];
+}
 /** The name of a film's sound, by what's heard when. Music is code, so it's as the code is. */
 export const soundName = (film: Film, heard: Heard[]) =>
   `${hash(
     base(film),
     film.frames,
     film.lufs ?? "",
-    heard.map(({ props: { src, start, loop, stretch }, from, volume, kind }) => [
-      typeof src === "string" ? stamp(src) : (globalThis as any).raea?.code,
-      [start, loop, stretch, from, volume, kind],
+    heard.map(({ props: { src, start, loop, stretch, align }, from, volume, kind, controls }) => [
+      typeof src === "string"
+        ? stamp(src)
+        : isFoley(src)
+          ? src
+          : [(globalThis as any).raea?.code, variant()],
+      [start, loop, stretch, from, volume, kind, align, controls],
     ]),
   )}.m4a`;
 /** Where the pieces are: a new one wherever footage comes in or goes, so what moves in time as a whole keeps its pieces. */
-export function pieces(film: Film, looks: Look[], clips: Planned[], depth: boolean): Piece[] {
+export function pieces(
+  film: Film,
+  looks: Look[],
+  clips: Planned[],
+  depth: boolean,
+  /** what writes them: two that aren't written alike can't be in one video */
+  straight: boolean,
+): Piece[] {
   const { fps = 30 } = film,
     { code, project } = (globalThis as any).raea ?? {},
-    all = hash(base(film), depth),
-    whole = hash(code ?? "", project?.cut ?? "", project?.factors ?? "", film.frames);
+    all = hash(base(film), depth, straight),
+    // Anything drawn in 3D can depend on a selected value or on a column of its row.
+    // A standalone film has factors too, even though it has no project.
+    whole = hash(code ?? "", project?.cut ?? "", variant(), film.rays, film.frames);
   const names = looks.map((l) =>
       hash(
         l.pages,
@@ -156,10 +175,18 @@ export function pieces(film: Film, looks: Look[], clips: Planned[], depth: boole
 /** Pieces, one after another, as one file that's still coming: each is told when it begins, and only the first has a
  *  beginning of its own. FFmpeg would look into each picture by picture before it joined them. */
 export function* joined(files: string[], fps: number) {
-  let frames = 0;
+  let frames = 0,
+    how: Buffer | undefined;
   for (const file of files) {
     const b = readFileSync(file),
-      before = frames;
+      before = frames,
+      at = b.indexOf("avcC"),
+      its = b.subarray(at, at - 4 + b.readUInt32BE(at - 4));
+    // the video says once how all of it is to be read. The odd one is made again next time
+    if (!its.equals((how ??= its))) {
+      rmSync(file);
+      throw new Error("a part of the video wasn't written as the others are: render it again");
+    }
     let scale = 0,
       begin = 0;
     const boxes = (from: number, to: number) => {

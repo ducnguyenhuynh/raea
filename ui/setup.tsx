@@ -1,5 +1,6 @@
 // What each layer of a space's matrix needs before it can say anything: who's watched, what counts as working, and where
 // its videos run. Each is asked at the level it's for while there's nothing there, and under a button from then on.
+import { uiText } from "./lang.ts";
 import { createSignal, For, Show } from "solid-js";
 import type { Ads } from "../sdk/ads.ts";
 import { goalOf, goals, money } from "../sdk/edit/learned.ts";
@@ -7,7 +8,18 @@ import { NETWORKS } from "../sdk/market.ts";
 import { act as change, ask, busy, here, listed, type Space, set } from "./api.ts";
 import { many, seenAt } from "./arrange.ts";
 import { go } from "./main.tsx";
-import { act, AppLogo, Button, Chip, Field, IconButton, Part, Row, Say } from "./parts.tsx";
+import {
+  act,
+  AppLogo,
+  Button,
+  Chip,
+  Field,
+  IconButton,
+  Input,
+  Row,
+  Say,
+  Section,
+} from "./parts.tsx";
 import { Whom } from "./subject.tsx";
 
 const lookUp = (space: Space) =>
@@ -30,24 +42,24 @@ export const Watched = (p: { watch: string[]; space: Space }) => {
           >
             <IconButton
               icon="close"
-              name={`Stop watching ${w}`}
+              label={`Stop watching ${w}`}
               onClick={() => void act(put(p.watch.filter((x) => x !== w)))}
             />
           </Row>
         )}
       </For>
       <Say
-        name="A competitor’s site or channel"
-        does="Watch"
+        label={uiText("A competitor’s site or channel")}
+        words={{ send: uiText("Watch") }}
         icon="plus"
-        onSay={async (link) => act(put([...new Set([...p.watch, link])]).then(start))}
+        onSend={async (link) => act(put([...new Set([...p.watch, link])]).then(start))}
       />
       {(looking(p.space) || lookUp(p.space)?.state === "failed") && (
-        <p role="status">{lookUp(p.space)!.said.split("\n\n").at(-1) || "Starting"}</p>
+        <p role="status">{lookUp(p.space)!.said.split("\n\n").at(-1) || uiText("Starting")}</p>
       )}
       <Show when={p.watch.length && !looking(p.space)}>
         <Button kind="ghost" onClick={() => void act(start())}>
-          Look again
+          {uiText("Look again")}
         </Button>
       </Show>
     </>
@@ -75,7 +87,7 @@ export const Goal = (p: { goal?: string; space: Space; onSet?: () => void }) => 
       <div class="chips">
         <For each={goals}>
           {(g) => (
-            <Chip on={g === name()} onPick={() => setPicked(g)}>
+            <Chip value={g === name()} onChange={() => setPicked(g)}>
               {g[0].toUpperCase() + g.slice(1)}
             </Chip>
           )}
@@ -85,16 +97,16 @@ export const Goal = (p: { goal?: string; space: Space; onSet?: () => void }) => 
         {(g) => (
           <label class="across">
             {about(g()).low ? "It works under" : "It works over"}
-            <input
+            <Input
               name="at"
               autocomplete="off"
               inputmode="decimal"
               size={6}
-              aria-label="How good is good"
+              aria-label={uiText("How good is good")}
               placeholder={about(g()).low ? "$28" : g() === "return on spend" ? "2" : "1.2%"}
               value={g() === is()?.name ? (/[\d.]+%?$/.exec(p.goal ?? "")?.[0] ?? "") : ""}
             />
-            <Button kind="main" submit>
+            <Button kind="main" type="submit">
               Set
             </Button>
           </label>
@@ -122,11 +134,11 @@ export const Accounts = (p: { is: Ads; space: Space; videos: [file: string, says
           <Row
             lead={on(a)}
             title={known(a)?.name ?? a}
-            says={p.is.read ? `Read ${seenAt(p.is.read)}` : "Not read yet"}
+            note={p.is.read ? `Read ${seenAt(p.is.read)}` : "Not read yet"}
           >
             <IconButton
               icon="close"
-              name={`Stop using ${known(a)?.name ?? a}`}
+              label={`Stop using ${known(a)?.name ?? a}`}
               onClick={() => void put(picked().filter((x) => x !== a))}
             />
           </Row>
@@ -137,7 +149,7 @@ export const Accounts = (p: { is: Ads; space: Space; videos: [file: string, says
           <Row
             lead={on(a.id)}
             title={a.name}
-            opens={`Use ${a.name}`}
+            words={{ open: `Use ${a.name}` }}
             onOpen={() => {
               void put([...picked(), a.id]);
               setChoices();
@@ -145,7 +157,7 @@ export const Accounts = (p: { is: Ads; space: Space; videos: [file: string, says
           />
         )}
       </For>
-      {choices() && !left().length && <p>There are no others to choose.</p>}
+      {choices() && !left().length && <p>{uiText("There are no others to choose.")}</p>}
       <span class="does">
         <Show
           when={networks().length}
@@ -174,11 +186,11 @@ export const Accounts = (p: { is: Ads; space: Space; videos: [file: string, says
         </Show>
       </span>
       <Show when={p.is.others.length}>
-        <Part title="Which video is it?" n={p.is.others.length}>
+        <Section title={uiText("Which video is it?")} count={p.is.others.length}>
           <For each={p.is.others.slice(0, 5)}>
             {(o) => (
               <Field
-                name={`${o.name || o.id}, ${
+                label={`${o.name || o.id}, ${
                   o.spend === undefined
                     ? `${many(o.views ?? 0, "view")} on ${here().apps!.find((a) => a.id === o.on)?.name ?? o.on}`
                     : `${money(o.spend, p.is.accounts[0]?.currency)} spent`
@@ -195,8 +207,8 @@ export const Accounts = (p: { is: Ads; space: Space; videos: [file: string, says
                       );
                   }}
                 >
-                  <option value="">Choose</option>
-                  <option value="none">None of these</option>
+                  <option value="">{uiText("Choose")}</option>
+                  <option value="none">{uiText("None of these")}</option>
                   <For each={p.videos}>
                     {([file, says]) => <option value={file}>{says}</option>}
                   </For>
@@ -204,7 +216,7 @@ export const Accounts = (p: { is: Ads; space: Space; videos: [file: string, says
               </Field>
             )}
           </For>
-        </Part>
+        </Section>
       </Show>
     </>
   );

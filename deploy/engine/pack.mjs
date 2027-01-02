@@ -39,7 +39,8 @@ rmSync(out, { recursive: true, force: true });
 mkdirSync(join(out, "bin"), { recursive: true });
 for (const f of ["sdk", "skills", "zoo", "package.json", "bun.lock", "tsconfig.json", "LICENSE"])
   cpSync(join(repo, f), join(to, f), { recursive: true });
-if (!only) cpSync(join(repo, "ui"), join(to, "ui"), { recursive: true });
+if (!only)
+  for (const f of ["ui", "library"]) cpSync(join(repo, f), join(to, f), { recursive: true });
 run([execPath, "install", "--production", "--frozen-lockfile"], { cwd: to });
 
 /** Packages nothing here runs: the same done another way, and what only those ask for. */
@@ -77,7 +78,7 @@ const forPeople = [
 ];
 /** What's run of a package, where that isn't all of it. The rest is for a browser, or for whoever works on it. */
 const some = {
-  "@dimforge/rapier3d-deterministic-compat": /^dist\/rapier\.mjs$/,
+  "@dimforge/rapier3d-simd-compat": /^dist\/rapier\.mjs$/,
   "@kmamal/sdl": /^src\/javascript\//,
   "@solidjs/signals": /^dist\/prod\//,
   "@solidjs/universal": /^dist\/universal\.js$/,
@@ -89,7 +90,9 @@ const some = {
   "onnxruntime-web": /^dist\/(ort\.node\.min\.mjs|ort-wasm-simd-threaded\.(wasm|mjs))$/,
   "solid-js": /^dist\/(solid|internal)\.js$/,
   // draco's and basis' own programs are asked for by where three.js is on a site, and a film isn't on one
-  three: /^(build\/three\.(core|tsl|webgpu)\.js|examples\/jsm\/(?!libs\/(draco|basis)\/).*)$/,
+  typescript: /^lib\/typescript\.js$/, // parse scenes for migrate, without running them
+  three: /^(build\/three\.(core|nodes|tsl|webgpu)\.js|examples\/jsm\/(?!libs\/(draco|basis)\/).*)$/,
+  "three-waterworks": /^lib\/.*\.js$/,
   tone: /^build\/esm\//,
 };
 for (const name of [...never, ...(only ? forPeople : [])])
@@ -97,7 +100,10 @@ for (const name of [...never, ...(only ? forPeople : [])])
 for (const f of filesOf(packages)) {
   const [, name, file] = /^((?:@[^/]+\/)?[^/]+)\/(.+)$/.exec(f);
   if (/^(package\.json|(licen[cs]e|notice|copying).*)$/i.test(file)) continue;
-  if (/\.(map|md|markdown|flow)$|\.d\.[cm]?ts$/i.test(file) || some[name]?.test(file) === false)
+  if (
+    /\.(map|md|markdown|flow|py[co]?|pyi|ipynb)$|\.d\.[cm]?ts$/i.test(file) ||
+    some[name]?.test(file) === false
+  )
     rmSync(join(packages, f));
   // names in a library, for whoever looks for a mistake in it
   else if (/\.(node|dylib|so[.\d]*)$/.test(file) && platform !== "win32")
@@ -117,8 +123,8 @@ writeFileSync(
 const headers = join(resolve(ffmpeg), "include");
 if (platform !== "linux")
   cpSync(ffmpeg, join(to, "bin"), { recursive: true, filter: (f) => resolve(f) !== headers });
-// a Mac's own ray tracing
-if (platform === "darwin") run(["bash", join(here, "rays.sh"), "library", join(to, "bin")]);
+// the chip's own ray tracing
+run(["bash", join(here, "rays.sh"), "library", join(to, "bin")]);
 // what draws on a video's own frames, for the FFmpeg beside it or a Linux's own. Windows' go by way of FFmpeg
 if (platform !== "win32")
   run(["bash", join(here, "frames.sh"), join(to, "bin")], {
@@ -135,6 +141,10 @@ if (env.APPLE_SIGNING_IDENTITY)
       run(["codesign", ...how, ...by, env.APPLE_SIGNING_IDENTITY, f]);
     }
 
+const scripts = filesOf(to).filter((path) => /\.(py[co]?|pyi|ipynb)$/i.test(path));
+if (scripts.length)
+  throw Error("Unexpected Python in the installed package: " + scripts.join(", "));
+
 // what it can't do without is missed here, and not by whoever installs it
 const tried = mkdtempSync(join(tmpdir(), "raea-tried-"));
 cpSync(join(here, "try.tsx"), join(tried, "try.tsx"));
@@ -145,6 +155,18 @@ run([join(out, `bin/raea${exe}`), "render", "light.tsx", "light.png", "--at", "0
   env: { ...env, RAYS: "4" },
 });
 if (!only) {
+  // Run the installed JS from a different project. Exercise the actual banks
+  // and native Tone host without a network, a model or a checkout in the path.
+  const raea = join(out, `bin/raea${exe}`);
+  cpSync(join(to, "sdk/help/score.tsx"), join(tried, "score.tsx"));
+  run([raea, "migrate", ".", "--json"], { cwd: tried });
+  run([raea, "audio", "score.tsx", "--out", "song"], { cwd: tried });
+  run(
+    [raea, "foley", "--palette", "builtin", "--note", "ceramic mug", "--takes", "1", "--out", "fx"],
+    { cwd: tried },
+  );
+  for (const file of ["song/score.mid", "song/mix.wav", "fx/take-1.wav", "fx/CREDITS.txt"])
+    if (!statSync(join(tried, file)).size) throw Error("Missing audio output " + file);
   run([join(out, `bin/raea${exe}`), "page", "try.tsx", "page"], { cwd: tried });
   run([join(to, `bin/bun${exe}`), join(here, "try.mjs"), to, join(tried, "try.mp4")], {
     env: { ...env, PATH: `${join(to, "bin")}${delimiter}${env.PATH}` },
@@ -165,7 +187,19 @@ else {
   writeFileSync(archive, Bun.gzipSync(tar, { library: "libdeflate", level: 12 }));
 }
 /** What a download may be, in MB: a little over what it is. More is for a reason, or a mistake. */
-const MOST = { darwin: 56, linux: 66, win32: 79 }[platform],
+// 0.3.3 adds 17 MB of sounds, so that films stop sharing the same few.
+// 0.3.2 includes the first 5 MB of them, 2.6 MB of instruments, the audio
+// tools and Three's separate nodes module. Keep the banks to their own budgets.
+for (const [bank, limit] of [
+  ["foley", 22500000],
+  ["kit", 2600000],
+]) {
+  const dir = join(to, "sdk/audio", bank);
+  const bytes = filesOf(dir).reduce((sum, file) => sum + statSync(join(dir, file)).size, 0);
+  if (bytes > limit) throw Error(bank + " bank exceeds " + limit + " bytes");
+}
+// A Mac's has the cleaner's network twice, the second as its Neural Engine reads it: 1.8 MB
+const MOST = { darwin: 101, linux: 108, win32: 119 }[platform],
   size = statSync(archive).size / 1e6,
   whole = filesOf(out).reduce((n, f) => n + statSync(join(out, f)).size, 0) / 1e6;
 console.log(`${size.toFixed(1)} MB to download and ${whole.toFixed(1)} MB in place: ${archive}`);

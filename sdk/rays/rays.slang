@@ -1,8 +1,9 @@
 // A scene drawn by following its light, and the picture made smooth after. This one source is made into what each chip runs
-// best (rays.sh): `trace` for a Mac asks its own ray tracing hardware what a ray meets, and everywhere else a tree of boxes
+// best: `trace` asks the chip's own ray tracing what a ray meets, and for WebGPU (rays.sh) a tree of boxes
 // is walked here. ../rays.ts fills these and picks between the two.
 struct Point { float4 p; float4 n; };                    // where it is and its u, which way it faces and its v
-struct Thing { float4 r[3]; float4 was[3]; uint4 of; };  // object to world, now and a frame ago; its shape's tree, first material
+struct Thing { float4 r[3]; float4 was[3]; uint4 of; };  // object to world, now and a frame ago; its shape's first triangle and tree,
+                                                         // first material, and which shape, with the top bit if it lets light through
 struct Stuff {
   float4 ink;    // colour, roughness
   float4 kind;   // metal, how much light goes through, how much it bends, opacity
@@ -10,7 +11,7 @@ struct Stuff {
   float4 takes;  // what's lost of light in it, by the length; 1 where it's seen from both sides
   float4 maps;   // pictures of its colour, its roughness and metal, its bumps and its glow, or -1
 };
-struct Lamp { float4 at; float4 x; float4 y; float4 to; float4 gives; };  // its kind; half its sides; its area; where it points; its share
+struct Lamp { float4 at; float4 x; float4 y; float4 to; float4 gives; };  // its kind; half its sides; its area; where it points
 struct Eye { float4 x, y, z, p; };                                        // half the view's width and height are in x.w and y.w
 struct Job {
   Eye now, was;
@@ -19,13 +20,23 @@ struct Job {
   uint lamps, bounces;
   uint step;   // how far apart neighbours are, or the row it starts at
   uint first;  // whether there was no frame before
+  uint moments, things;  // how many times over the things are there, each time where they are a little later; how many they are
+  float open;  // how much of the time since the frame before the shutter's open for
 };
 /** What a dot is of, for smoothing: 32 bytes. */
 struct Dot { uint2 light; uint facing; float far; uint moved, thing, ink; float luck; };  // luck: how far off its light may be
 
 [[vk::binding(0)]] ConstantBuffer<Job> job;
 #ifdef CHIP
-[[vk::binding(1)]] RaytracingAccelerationStructure world;
+// one for each moment: Metal has no lists of them
+[[vk::binding(1)]] RaytracingAccelerationStructure world0;
+[[vk::binding(24)]] RaytracingAccelerationStructure world1;
+[[vk::binding(25)]] RaytracingAccelerationStructure world2;
+[[vk::binding(26)]] RaytracingAccelerationStructure world3;
+[[vk::binding(27)]] RaytracingAccelerationStructure world4;
+[[vk::binding(28)]] RaytracingAccelerationStructure world5;
+[[vk::binding(29)]] RaytracingAccelerationStructure world6;
+[[vk::binding(30)]] RaytracingAccelerationStructure world7;
 #else
 [[vk::binding(1)]] StructuredBuffer<float4> boxes;       // two each: the least corner and what's first, the most and how many
 #endif
@@ -37,31 +48,82 @@ struct Dot { uint2 light; uint facing; float far; uint moved, thing, ink; float 
 [[vk::binding(7)]] StructuredBuffer<uint> pictures;      // eight about each, then all their dots
 [[vk::binding(8)]] RWStructuredBuffer<Dot> dots;
 
+/** Which of the moments this way of light is in. */
+static uint moment;
+Thing thing(uint i) { return things[moment * job.things + i]; }
+
 static const float PI = 3.14159265;
 static const float FAR = 1e9;
-static uint dice;
 uint pcg(uint v) {
   uint s = v * 747796405u + 2891336453u, w = ((s >> ((s >> 28u) + 4u)) ^ s) * 277803737u;
   return (w >> 22u) ^ w;
 }
-float chance() { dice = pcg(dice); return float(dice >> 8) / 16777216.0; }
+float bright(float3 c) { return dot(c, float3(0.3, 0.6, 0.1)); }
+// Dice that fall evenly: one Sobol sequence, scrambled as Owen has it, wound through the picture, so the ways of a dot and of
+// those round it share out every choice between them. Each choice has a throw of its own, by how many came before it.
+static uint dice, way, throws;
+uint owen(uint x, uint by) {
+  x = reversebits(x) + by; x ^= x * 0x6c50b47cu; x ^= x * 0xb82f1e52u; x ^= x * 0xc7afe638u; x ^= x * 0x8d22f6e6u;
+  return reversebits(x);
+}
+uint winds(uint x) { x = (x | (x << 8)) & 0x00ff00ffu; x = (x | (x << 4)) & 0x0f0f0f0fu; x = (x | (x << 2)) & 0x33333333u; return (x | (x << 1)) & 0x55555555u; }
+float chance() { uint h = pcg(dice + throws++); return float(owen(reversebits(owen(way, h)), h * 0x9e3779b1u) >> 8) / 16777216.0; }
+float2 chances() {
+  uint h = pcg(dice + throws++), i = owen(way, h), y = 0;
+  for (uint v = 1u << 31, n = i; n != 0; n >>= 1, v ^= v >> 1) if ((n & 1) != 0) y ^= v;
+  return float2(owen(reversebits(i), h * 0x9e3779b1u) >> 8, owen(y, h * 0x85ebca6bu) >> 8) / 16777216.0;
+}
 
 // ---- what a ray meets
 struct Hit { float t; uint thing, triangle; float2 uv; };
+static const uint SOLID = 1, LETS = 2, ALL = 3;  // things that let no light through, those that let some, and both
 #ifdef CHIP
-bool meets(float3 o, float3 d, float far, bool any, out Hit h) {
-  RayDesc r; r.Origin = o; r.Direction = d; r.TMin = 0; r.TMax = far;
-  h = {};
-  if (any) {
-    RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> q;
-    q.TraceRayInline(world, RAY_FLAG_NONE, 0xff, r); q.Proceed();
-    return q.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
+// on a Mac Metal's own `intersector`, and not the query every other has: Apple's chips hold less for one while it's searching, and it's faster
+/** How far off it is, whose it is, and which triangle; where on that is in uv. */
+uint3 asks_metal(RaytracingAccelerationStructure w0, RaytracingAccelerationStructure w1, RaytracingAccelerationStructure w2, RaytracingAccelerationStructure w3, RaytracingAccelerationStructure w4, RaytracingAccelerationStructure w5, RaytracingAccelerationStructure w6, RaytracingAccelerationStructure w7,
+                 uint when, float3 o, float3 d, float far, bool any, uint which, inout float2 uv) {
+  __requirePrelude(R"(
+typedef raytracing::instance_acceleration_structure World;
+uint3 asks_chip(World w0, World w1, World w2, World w3, World w4, World w5, World w6, World w7, uint when, float3 o, float3 d, float far, bool any, uint which, thread float2* uv) {
+  raytracing::intersector<raytracing::triangle_data, raytracing::instancing> i;
+  i.assume_geometry_type(raytracing::geometry_type::triangle); i.force_opacity(raytracing::forced_opacity::opaque);
+  i.accept_any_intersection(any);
+  World w = w0;
+  switch (when) { case 1: w = w1; break; case 2: w = w2; break; case 3: w = w3; break; case 4: w = w4; break; case 5: w = w5; break; case 6: w = w6; break; case 7: w = w7; break; }
+  auto h = i.intersect(raytracing::ray(o, d, 0, far), w, which);
+  if (h.type == raytracing::intersection_type::none) return uint3(0, 0xffffffffu, 0);
+  *uv = h.triangle_barycentric_coord;
+  return uint3(as_type<uint>(h.distance), h.instance_id, h.primitive_id);
+})");
+  __intrinsic_asm "asks_chip";
+}
+uint3 asks(float3 o, float3 d, float far, bool any, uint which, inout float2 uv) {
+  __target_switch {
+  case metal: return asks_metal(world0, world1, world2, world3, world4, world5, world6, world7, moment, o, d, far, any, which, uv);
+  default:
+    RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> q;
+    RayDesc ray = {o, 0, d, far}; uint how = any ? RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH : RAY_FLAG_NONE;
+    switch (moment) {
+    case 1: q.TraceRayInline(world1, how, which, ray); break;
+    case 2: q.TraceRayInline(world2, how, which, ray); break;
+    case 3: q.TraceRayInline(world3, how, which, ray); break;
+    case 4: q.TraceRayInline(world4, how, which, ray); break;
+    case 5: q.TraceRayInline(world5, how, which, ray); break;
+    case 6: q.TraceRayInline(world6, how, which, ray); break;
+    case 7: q.TraceRayInline(world7, how, which, ray); break;
+    default: q.TraceRayInline(world0, how, which, ray); break;
+    }
+    while (q.Proceed()) {}
+    if (q.CommittedStatus() != COMMITTED_TRIANGLE_HIT) return uint3(0, 0xffffffffu, 0);
+    uv = q.CommittedTriangleBarycentrics();
+    return uint3(asuint(q.CommittedRayT()), q.CommittedInstanceIndex(), q.CommittedPrimitiveIndex());
   }
-  RayQuery<RAY_FLAG_FORCE_OPAQUE> q;
-  q.TraceRayInline(world, RAY_FLAG_NONE, 0xff, r); q.Proceed();
-  if (q.CommittedStatus() != COMMITTED_TRIANGLE_HIT) return false;
-  h.t = q.CommittedRayT(); h.thing = q.CommittedInstanceIndex(); h.uv = q.CommittedTriangleBarycentrics();
-  h.triangle = q.CommittedPrimitiveIndex() + things[h.thing].of.x;
+}
+bool meets(float3 o, float3 d, float far, bool any, uint which, out Hit h) {
+  h = {};
+  uint3 k = asks(o, d, far, any, which, h.uv);
+  if (k.y == 0xffffffffu) return false;
+  h.t = asfloat(k.x); h.thing = k.y; h.triangle = k.z + thing(k.y).of.x;
   return true;
 }
 #else
@@ -71,7 +133,7 @@ float enters(uint k, float3 o, float3 i, float far) {
   return a <= b * 1.0000004 ? a : 1e30;
 }
 /** Down the tree round the things, and into each thing's own, in its own space. */
-bool meets(float3 o, float3 d, float far, bool any, out Hit h) {
+bool meets(float3 o, float3 d, float far, bool any, uint which, out Hit h) {
   h = {}; h.t = far;
   bool got = false;
   uint stack[48]; int n = 1; stack[0] = 0;
@@ -87,7 +149,8 @@ bool meets(float3 o, float3 d, float far, bool any, out Hit h) {
       if (min(a, b) < 1e30) stack[n++] = near ? first : first + 1;
     } else if (inner < 0) {
       now = first;
-      Thing s = things[now];
+      Thing s = thing(now);
+      if ((which & (1 + (s.of.w >> 31))) == 0) continue;
       float3x3 m = float3x3(s.r[0].xyz, s.r[1].xyz, s.r[2].xyz);
       float3 a = float3(m[0].x, m[1].x, m[2].x), b = float3(m[0].y, m[1].y, m[2].y), c = float3(m[0].z, m[1].z, m[2].z);
       float3 bc = cross(b, c), ca = cross(c, a), ab = cross(a, b), from = o - float3(s.r[0].w, s.r[1].w, s.r[2].w);
@@ -142,7 +205,7 @@ float3 turned(Thing s, float3 n) {
   return dot(a, cross(b, c)) < 0 ? -m : m;
 }
 Place place(Hit h, float3 o, float3 d) {
-  Place x; Thing s = things[h.thing]; uint4 t = triangles[h.triangle];
+  Place x; Thing s = thing(h.thing); uint4 t = triangles[h.triangle];
   Point a = points[t.x], b = points[t.y], c = points[t.z];
   float3 w = float3(1 - h.uv.x - h.uv.y, h.uv);
   x.p = o + d * h.t;
@@ -204,14 +267,14 @@ float4 sends(Place x, float3 v, float3 l) {
 float3 facet(float3 n, float a, float3 v) {
   float3 t, b; across(n, t, b);
   float3 w = normalize(float3(a * dot(v, t), a * dot(v, b), dot(v, n)));
-  float turn = chance() * 2 * PI, z = (1 - chance()) * (1 + w.z) - w.z, r = sqrt(saturate(1 - z * z));
+  float2 k = chances(); float turn = k.x * 2 * PI, z = (1 - k.y) * (1 + w.z) - w.z, r = sqrt(saturate(1 - z * z));
   float3 c = float3(r * cos(turn), r * sin(turn), z) + w, h = normalize(float3(a * c.x, a * c.y, max(1e-6, c.z)));
   return normalize(t * h.x + b * h.y + n * h.z);
 }
 float3 bounce(Place x, float3 v) {
   if (chance() < shiny(x, v)) return reflect(-v, facet(x.n, x.rough * x.rough, v));
   float3 t, b; across(x.n, t, b);
-  float u = chance(), turn = chance() * 2 * PI, r = sqrt(u);
+  float2 k = chances(); float u = k.x, turn = k.y * 2 * PI, r = sqrt(u);
   return normalize(t * (r * cos(turn)) + b * (r * sin(turn)) + x.n * sqrt(1 - u));
 }
 
@@ -220,10 +283,11 @@ float3 sky(float3 d) { return lerp(job.ground.rgb, job.sky.rgb, dot(d, job.up.xy
 /** What of a lamp's light gets by. */
 float3 passes(float3 o, float3 d, float far) {
   Hit h;
-  if (job.ground.w == 0) return meets(o, d, far, true, h) ? 0 : 1;
+  if (meets(o, d, far, true, SOLID, h)) return 0;
+  if (job.ground.w == 0) return 1;
   float3 left = 1;
   for (int i = 0; i < 12; i++) {
-    if (!meets(o, d, far, false, h)) return left;
+    if (!meets(o, d, far, false, LETS, h)) return left;
     Place x = place(h, o, d);
     left *= lerp(1.0, x.through * (x.out ? exp(-x.takes * h.t) : x.ink), x.opacity);
     if (max(left.r, max(left.g, left.b)) < 1e-3) return 0;
@@ -232,8 +296,36 @@ float3 passes(float3 o, float3 d, float far) {
   }
   return 0;
 }
-/** A flat lamp that a ray meets before anything else, and how likely it was to be asked for its light. */
-float3 lamp(float3 o, float3 d, float far, float was) {
+/** How much less there is of a lamp's light this far off, and this far from where it points. */
+float reach(Lamp e, float far, float c) {
+  float k = pow(max(far, 0.01), -e.x.x);
+  if (e.x.y > 0) { float z = saturate(1 - pow(far / e.x.y, 4.0)); k *= z * z; }
+  return e.at.w == 3 ? k * smoothstep(e.y.x, e.y.y, c) : k;
+}
+/** About how much light a face at p gets from a lamp with nothing between, which is how often it's asked. */
+float asked(Lamp e, float3 p, float3 n) {
+  float much = bright(e.gives.rgb);
+  if (e.at.w == 2) return much * saturate(0.02 - dot(n, e.to.xyz));
+  float3 v = e.at.xyz - p; float far = length(v);
+  if (e.at.w == 1 || e.at.w == 3) return much * reach(e, far, -dot(v, e.to.xyz) / far) * saturate(dot(v, n) / far);
+  float xx = dot(e.x.xyz, e.x.xyz), yy = dot(e.y.xyz, e.y.xyz), wide = sqrt(xx + yy), over = -dot(v, e.to.xyz);
+  if (over <= 0) return 0;
+  // from its nearest point, or a wide one that's close would seem far off
+  v += e.x.xyz * clamp(-dot(v, e.x.xyz) / xx, -1.0, 1.0) + e.y.xyz * clamp(-dot(v, e.y.xyz) / yy, -1.0, 1.0);
+  float near = length(v), all = e.x.w * over;
+  return much * all / (near * near * near + all) * saturate((dot(e.at.xyz - p, n) + wide) / (far + wide));
+}
+/** Where a way bounced, what all the lamps would give there, and how likely it was to go where it did. */
+struct From { float3 p, n; float whole, was; };
+/** What counts of a lamp's light when a way that bounced comes upon it, as it could have been asked for as well. */
+float upon(From b, Lamp l, float3 at) {
+  if (b.was >= 1e6 || b.whole <= 0) return 1;
+  float3 v = at - b.p; float far = length(v);
+  float p = far * far / (max(abs(dot(v / far, l.to.xyz)), 1e-6) * l.x.w) * asked(l, b.p, b.n) / b.whole;
+  return b.was * b.was / (b.was * b.was + p * p);
+}
+/** The flat lamps that a ray meets before anything else. */
+float3 lamp(float3 o, float3 d, float far, From b) {
   float3 got = 0;
   for (uint i = 0; i < job.lamps; i++) {
     Lamp l = lamps[i];
@@ -244,62 +336,70 @@ float3 lamp(float3 o, float3 d, float far, float was) {
     if (t <= 0 || t >= far) continue;
     float3 q = o + d * t - l.at.xyz;
     if (abs(dot(q, l.x.xyz)) > dot(l.x.xyz, l.x.xyz) || abs(dot(q, l.y.xyz)) > dot(l.y.xyz, l.y.xyz)) continue;
-    float p = t * t / (c * l.x.w) * l.gives.w;
-    got += l.gives.rgb * (was * was / (was * was + p * p));
+    got += l.gives.rgb * upon(b, l, o + d * t);
   }
   return got;
 }
-float3 lit(Place x, float3 v, float3 from) {
-  if (job.lamps == 0) return 0;
-  float u = chance(); uint k = 0;
-  while (k + 1 < job.lamps && u >= lamps[k].gives.w) { u -= lamps[k].gives.w; k++; }
+float3 lit(Place x, float3 v, float3 from, out float whole) {
+  whole = 0; float mine = 0, u = chance(); uint k = 0;
+  for (uint i = 0; i < job.lamps; i++) {
+    float w = asked(lamps[i], from, x.n);
+    whole += w;
+    if (w <= 0) continue;
+    // one throw does for all of them: what's left of it is as even as it was
+    if (u * whole < w) { k = i; mine = w; u *= whole / w; } else u = (u * whole - w) / (whole - w);
+  }
+  if (whole <= 0) return 0;
   Lamp e = lamps[k];
-  float3 l; float far = FAR, p = e.gives.w; float3 gives = e.gives.rgb; bool flat = e.at.w == 0;
-  float r = sqrt(chance()), turn = chance() * 2 * PI;
+  float3 l; float far = FAR, p = mine / whole; float3 gives = e.gives.rgb; bool flat = e.at.w == 0;
+  float2 two = chances();
   if (e.at.w == 2) {
+    float r = sqrt(two.x), turn = two.y * 2 * PI;
     float3 a, b; across(e.to.xyz, a, b);
     l = normalize(-e.to.xyz + (a * cos(turn) + b * sin(turn)) * r * e.x.w);
   } else {
     float3 at = e.at.xyz;
-    if (flat) at += e.x.xyz * (2 * chance() - 1) + e.y.xyz * (2 * chance() - 1);
-    l = at - x.p; far = length(l); l /= far;
+    if (flat) at += e.x.xyz * (2 * two.x - 1) + e.y.xyz * (2 * two.y - 1);
+    l = at - from; far = length(l); l /= far;
     float c = -dot(l, e.to.xyz);
     if (flat) { if (c <= 0) return 0; p *= far * far / (c * e.x.w); }
-    else {
-      gives *= pow(max(far, 0.01), -e.x.x);
-      if (e.x.y > 0) { float k = saturate(1 - pow(far / e.x.y, 4.0)); gives *= k * k; }
-      if (e.at.w == 3) gives *= smoothstep(e.y.x, e.y.y, c);
-    }
+    else gives *= reach(e, far, c);
   }
   float4 f = sends(x, v, l);
   if (all(f.rgb <= 1e-8) || all(gives <= 0)) return 0;
-  float share = flat ? p / (p * p + f.w * f.w) : 1 / p;
-  return f.rgb * gives * share * passes(from, l, far * (1 - 1e-4));
+  float part = flat ? p / (p * p + f.w * f.w) : 1 / p;
+  return f.rgb * gives * part * passes(from, l, far * (1 - 1e-4));
 }
 
-struct Seen { float3 light, ink, n; float far; uint thing; float2 moved; };
+struct Seen { float3 light, ink, n; float far; uint thing; float2 moved; bool straight; };  // straight: it got to what's behind the glass
 float2 seen(Eye c, float3 p) {
   float3 v = p - c.p.xyz; float z = -dot(v, c.z.xyz);
   return float2(dot(v, c.x.xyz) / (z * c.x.w), -dot(v, c.y.xyz) / (z * c.y.w));
 }
-/** One way light could have come to a dot. Its colour is apart from the light on it, so smoothing doesn't blur a picture. */
-Seen path(float3 o, float3 d) {
+/** One way light could have come to a dot. Its colour is apart from the light on it, so smoothing doesn't blur a picture.
+ *  `turn` is where its two first turns at a glass fall, spread evenly over a dot's ways. */
+Seen path(float3 o, float3 d, float2 turn) {
   Seen s = {}; s.ink = 1; s.thing = 0xffffffffu; s.n = -d;
-  float3 left = 1, light = 0; float was = -1; bool looked = false; uint turns = 0;
+  float3 left = 1, light = 0; From b = {}; b.was = -1; bool looked = false, clear = job.paths > 1, sent = false; uint turns = 0;
   for (uint i = 0; i < job.bounces + 24 && turns < job.bounces; i++) {
-    Hit h; bool any = meets(o, d, FAR, false, h);
-    if (was > 0) light += left * lamp(o, d, any ? h.t : FAR, was);
-    if (!any) { if (looked) light += left * sky(d); break; }
+    throws = 16 * (i + 1);
+    Hit h; bool any = meets(o, d, FAR, false, ALL, h);
+    if (b.was > 0) light += left * lamp(o, d, any ? h.t : FAR, b);
+    if (!any) { s.straight = s.straight || !sent; if (looked) light += left * sky(d); break; }
     Place x = place(h, o, d);
     float on = max(1e-4, h.t * 1e-5) + 1e-6 * length(x.p);
     // the first thing there is what the dot is of, whether this way stops at it or goes on through
     if (s.thing == 0xffffffffu && x.opacity > 0.1) {
       s.far = distance(x.p, job.now.p.xyz); s.n = x.n; s.thing = h.thing;
-      Thing g = things[h.thing]; uint4 t = triangles[h.triangle]; float3 w = float3(1 - h.uv.x - h.uv.y, h.uv);
+      Thing g = thing(h.thing); uint4 t = triangles[h.triangle]; float3 w = float3(1 - h.uv.x - h.uv.y, h.uv);
       float4 p = float4(points[t.x].p.xyz * w.x + points[t.y].p.xyz * w.y + points[t.z].p.xyz * w.z, 1);
       s.moved = (seen(job.was, float3(dot(g.was[0], p), dot(g.was[1], p), dot(g.was[2], p))) - seen(job.now, x.p)) * 0.5;
     }
     if (chance() >= x.opacity) { o = x.p + d * on; continue; }
+    // what's in a mirror or behind glass has its own edges, which smoothing keeps too
+    if (looked && clear && s.thing != 0xffffffffu) { s.thing = s.thing * 4099 + h.thing + 1; s.n = x.n; }
+    clear = clear && x.rough < 0.1 && (x.through > 0.5 || x.metal > 0.5) && !x.unlit;
+    s.straight = s.straight || (!clear && !sent);
     if (!looked) { looked = true; s.ink = x.unlit || x.through > 0 ? 1 : max(lerp(x.ink, 1, 0.04), 0.02); }
     light += left * x.glow;
     if (x.unlit) { light += left * x.ink; break; }
@@ -312,16 +412,18 @@ Seen path(float3 o, float3 d) {
         float z = sqrt(in2), a = (k * c - z) / (k * c + z), b = (c - k * z) / (c + k * z);
         f = 0.5 * (a * a + b * b);
       }
-      if (chance() < f) { d = reflect(d, n); o = x.p + x.flat * on; }
-      else { d = normalize(d * k + n * (k * c - sqrt(in2))); o = x.p - x.flat * on; if (!x.out) left *= x.ink; }
-      was = 1e6;  // as good as a mirror: a lamp in it is seen as it is
+      // the little that a glass sends back is looked for more often than it's sent, and counts for less
+      float often = i < 2 ? clamp(f, 0.25, max(f, 0.75)) : f;
+      if ((i < 2 ? turn[i] : chance()) < often) { left *= f / often; sent = sent || clear; d = reflect(d, n); o = x.p + x.flat * on; }
+      else { left *= (1 - f) / (1 - often); d = normalize(d * k + n * (k * c - sqrt(in2))); o = x.p - x.flat * on; if (!x.out) left *= x.ink; }
+      b.was = 1e6;  // as good as a mirror: a lamp in it is seen as it is
     } else {
       o = x.p + x.flat * on;
-      light += left * lit(x, v, o);
+      light += left * lit(x, v, o, b.whole);
       d = bounce(x, v);
       float4 f = sends(x, v, d);
       if (f.w <= 0) break;
-      left *= f.rgb / f.w; was = f.w; turns++;
+      left *= f.rgb / f.w; b.was = f.w; b.p = o; b.n = x.n; turns++;
     }
     if (i > 2) {
       float keep = min(max(left.x, max(left.y, left.z)), 0.95);
@@ -333,7 +435,6 @@ Seen path(float3 o, float3 d) {
   return s;
 }
 
-float bright(float3 c) { return dot(c, float3(0.3, 0.6, 0.1)); }
 uint2 packed(float4 c) { uint4 h = f32tof16(c); return uint2(h.x | (h.y << 16), h.z | (h.w << 16)); }
 float4 opened(uint2 p) { return f16tof32(uint4(p.x & 0xffff, p.x >> 16, p.y & 0xffff, p.y >> 16)); }
 uint facing(float3 n) {
@@ -348,24 +449,35 @@ float3 faces(uint u) {
 uint coloured(float4 c) { uint4 b = uint4(round(sqrt(saturate(c)) * 255)); return b.x | (b.y << 8) | (b.z << 16) | (b.w << 24); }
 float4 colour(uint u) { float4 c = float4(u & 255, (u >> 8) & 255, (u >> 16) & 255, u >> 24) / 255.0; return c * c; }
 
+/** The light and how it varies, in memory: Apple's newest chips now and then lose a sum they keep at hand through a ray, for 32
+ *  dots at once, which are then black. */
+groupshared float4 sums[64];
 [shader("compute")] [numthreads(8, 8, 1)]
-void trace(uint3 part : SV_DispatchThreadID) {
+void trace(uint3 part : SV_DispatchThreadID, uint mine : SV_GroupIndex) {
   // some rows at a time, or a slow chip's driver would think it had stopped
   uint3 id = part + uint3(0, job.step, 0);
   if (id.x >= job.w || id.y >= job.h) return;
-  dice = pcg(id.y * job.w + id.x + pcg(job.seed * 9781u + 1u));
-  float3 light = 0, ink = 0; float there = 0, square = 0; Seen first = {}; first.thing = 0xffffffffu; first.n = job.now.z.xyz;
+  uint begins = (winds(id.x) | (winds(id.y) << 1)) * job.paths; dice = pcg(job.seed * 9781u + 1u); way = begins; throws = 0;
+  float3 ink = 0; float there = 0; Seen first = {}; first.thing = 0xffffffffu; first.n = job.now.z.xyz;
+  float2 turn = chances();
+  sums[mine] = 0;
   for (uint i = 0; i < job.paths; i++) {
+    way = begins + i; throws = 8;
     // spread evenly over the dot, the same in each, so an edge is clean. The first goes through its middle
     float2 within = job.paths == 1 ? float2(chance(), chance()) : frac(0.5 + float(i) * float2(0.7548776662, 0.5698402910));
     float2 q = (float2(id.xy) + within) / float2(job.w, job.h) * 2 - 1;
-    Eye c = job.now;
-    Seen s = path(c.p.xyz, normalize(c.x.xyz * (q.x * c.x.w) - c.y.xyz * (q.y * c.y.w) - c.z.xyz));
+    // each of its ways is at a moment of its own. What moves is in so many places, and the camera in any
+    moment = (i + uint(turn.x * 8)) % job.moments;
+    float late = job.open * (1 - (job.moments > 1 ? moment + 0.5 : i + turn.y) / float(job.moments > 1 ? job.moments : job.paths));
+    Eye c = job.now, e = job.was;
+    c.x = lerp(c.x, e.x, late); c.y = lerp(c.y, e.y, late); c.z = lerp(c.z, e.z, late); c.p = lerp(c.p, e.p, late);
+    Seen s = path(c.p.xyz, normalize(c.x.xyz * (q.x * c.x.w) - c.y.xyz * (q.y * c.y.w) - c.z.xyz), frac(turn + float(i) * float2(0.8191725134, 0.6710436067)));
     if (s.thing == 0xffffffffu) continue;
-    if (there == 0) first = s;
+    if (there == 0 || (s.straight && !first.straight)) first = s;
     there++; ink += s.ink;
-    if (all(isfinite(s.light))) { float3 l = min(s.light, 24 * s.ink); light += l; square += bright(l) * bright(l); }
+    if (all(isfinite(s.light))) { float3 l = min(s.light, 24 * s.ink); sums[mine] += float4(l, bright(l) * bright(l)); }
   }
+  float3 light = sums[mine].rgb; float square = sums[mine].w;
   float k = 1 / max(there, 1); Dot x = {}; ink = max(ink * k, 0.02);
   x.light = packed(float4(light * k / ink, 1)); x.facing = facing(first.n); x.far = there > 0 ? first.far : FAR;
   uint2 m = f32tof16(first.moved); x.moved = m.x | (m.y << 16); x.thing = first.thing; x.ink = coloured(float4(ink, there / job.paths));
@@ -437,13 +549,16 @@ void share(uint3 id : SV_DispatchThreadID) {
   }
   to[at] = packed(float4(sum / all, c.w));
 }
-/** The light on it in its colour, as much of it as it covers, and how far off it is for what's drawn after. */
+/** How far off a dot is for what's drawn after. */
+float away(uint2 id, Dot x) {
+  float2 q = (float2(id) + 0.5) / float2(job.w, job.h) * 2 - 1; Eye e = job.now;
+  return x.thing == 0xffffffffu ? FAR : x.far / length(float3(q.x * e.x.w, q.y * e.y.w, 1));
+}
+/** The light on it in its colour, as much of it as it covers, and how far off it is. */
 [shader("compute")] [numthreads(8, 8, 1)]
 void show(uint3 id : SV_DispatchThreadID) {
   if (id.x >= job.w || id.y >= job.h) return;
   uint at = id.y * job.w + id.x; Dot x = dots[at]; float4 ink = colour(x.ink);
-  float2 q = (float2(id.xy) + 0.5) / float2(job.w, job.h) * 2 - 1; Eye e = job.now;
-  float slant = 1 / length(float3(q.x * e.x.w, q.y * e.y.w, 1));
   shown.Store(id.xy, float4(opened(from[at]).rgb * ink.rgb, ink.a));
-  depth.Store(id.xy, x.thing == 0xffffffffu ? FAR : x.far * slant);
+  depth.Store(id.xy, away(id.xy, x));
 }
