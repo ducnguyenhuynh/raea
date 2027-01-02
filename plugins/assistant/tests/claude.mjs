@@ -1,7 +1,7 @@
 // Stands in for the claude command: it says what it was started with, and does what the message tells it to, a line for
 // each thing. Nobody's allowance is spent on it.
 //
-//   say TEXT · shot · fail · gate {"tool_name":…,"input":…} · hang · broken TEXT · cut
+//   say TEXT · shot · fail · gate {"tool_name":…,"input":…} · show FOLDER · hang · broken TEXT · cut
 import { spawn } from "node:child_process";
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -47,6 +47,20 @@ const use = (name, input) => {
 };
 const PNG =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+/** What the page's own tool answers. */
+const called = async (name, args) => {
+  const r = await fetch(page.url, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "tools/call",
+      params: { name, arguments: args },
+    }),
+  });
+  return JSON.parse(/^data: (.*)$/m.exec(await r.text())[1]).result;
+};
 const DOES = {
   say,
   async shot() {
@@ -58,18 +72,10 @@ const DOES = {
     use("mcp__raea__run", { folder: "vat-ly/tap-1", line: ["check"] })("broken", true);
   },
   async gate(what) {
-    const r = await fetch(page.url, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          jsonrpc: "2.0",
-          id: 1,
-          method: "tools/call",
-          params: { name: "ask", arguments: JSON.parse(what) },
-        }),
-      }),
-      is = /^data: (.*)$/m.exec(await r.text())[1];
-    await say(JSON.parse(is).result.content[0].text);
+    await say((await called("ask", JSON.parse(what))).content[0].text);
+  },
+  async show(folder) {
+    await say(JSON.stringify(await called("show", { folder })));
   },
   async hang() {
     use("mcp__raea__run", { folder: "vat-ly/tap-1", line: ["render", "scene.tsx", "a.mp4"] });

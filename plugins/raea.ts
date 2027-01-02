@@ -102,6 +102,13 @@ async function ask(path: string, body?: object): Promise<any> {
   if (!r.ok || is?.error) throw new Error(is?.error ?? `raea answered ${r.status}`);
   return is;
 }
+/** Has raea's window show a space or a project, where it's open on that workspace. */
+export async function show(root: string, folder: string) {
+  const is = opened();
+  if (!is || !existsSync(is.root) || realpathSync(is.root) !== realpathSync(root))
+    throw new Error("raea isn't open on this workspace: ask them to open it");
+  await ask("show", { at: folder });
+}
 /** What raea's page calls a space and a project in it, whose folders are called otherwise. */
 export async function titles(space: string, project?: string) {
   const { spaces = [] } = await ask(""),

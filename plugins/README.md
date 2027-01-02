@@ -16,7 +16,7 @@ Icon tròn nổi ở góc dưới bên phải mở một khung chat, dùng đư�
 
 **Khi nào nó hỏi.** Khi có nhiều cách và tùy ý thích của bạn, và trước mọi việc không nằm trong danh sách ở `assistant/leave.ts`: lệnh chuyển bước, file không phải cảnh hay ghi chú, lệnh raea mới mà plugin chưa biết. Bấm nút hoặc gõ câu trả lời; nó đợi bao lâu cũng được. Duyệt, chia sẻ, đăng và xóa video thì nó không làm. Tạo nhân vật 3D và cử động mới vẫn ở mục **Nhân vật**, vì tốn credit.
 
-**Nó bị giữ ở đâu.** Chỉ đọc và ghi file trong workspace, không có dòng lệnh, không ra internet. Cảnh của raea là code, mà trên Mac raea chạy code đó với mọi quyền của người mở nó. Vì vậy phần raea chạy cho trợ lý được `assistant/fence.ts` nhốt bằng sandbox của macOS: ngoài workspace thì không ghi được gì, không đọc được file cá nhân, không mở được chương trình khác. Trên Linux thì raea có rào riêng; trên Windows thì không có.
+**Nó bị giữ ở đâu.** Chỉ đọc và ghi file trong workspace, không có dòng lệnh, không ra internet. Cảnh của raea là code, mà trên Mac raea chạy code đó với mọi quyền của người mở nó. Vì vậy phần raea chạy cho trợ lý được `assistant/fence.ts` nhốt bằng sandbox của macOS: ngoài workspace thì không ghi được gì, không đọc được file cá nhân, không mở được chương trình khác, không dùng được mạng, kể cả `localhost`, và không sửa được file nằm ngay ở thư mục gốc của workspace (trong đó có hàng đợi việc của raea). Cảnh trợ lý viết mà bạn tự mở hoặc dựng trong raea thì raea vẫn chạy như mọi cảnh khác, không có sandbox này. Trên Linux thì raea có rào riêng; trên Windows thì không có.
 
 **Dữ liệu nằm ở đâu.** Các cuộc trò chuyện: `~/.local/share/raea-assistant/`. Cuộc đã xóa nằm trong `.trash` ở đó. Lời dặn cho trợ lý là `assistant/told.md`, sửa xong thì cuộc trò chuyện mới sẽ theo.
 
@@ -43,7 +43,7 @@ Mục **Nhân vật** trong menu: tả bằng lời hoặc tải hình lên, s�
 
 Gộp bản mới vào nhánh này rồi chạy test. Bài `what's known of raea is still so` cho biết raea có đổi chỗ nào mà plugin đang dựa vào không.
 
-    node --test plugins/
+    node --test "plugins/**/*.test.mjs"
 
 ## Thử mà không tốn credit
 

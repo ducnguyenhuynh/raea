@@ -1,6 +1,6 @@
 // Puts the plugins in raea's own menu, and shows one's page where raea shows its own. One that stands beside raea's page
 // has a round button over it instead, which can be dragged out of the way. All that's known of raea's page is here: a
-// nav.rail with a line called Settings, and a main beside it. Where that's no longer so, the plugins are in a corner
+// nav.rail whose last line is Settings, and a main beside it. Where that's no longer so, the plugins are in a corner
 // instead, until this is put right.
 const known = async () => (await fetch("/~plugins/list")).json(),
   list = await known(),
@@ -23,12 +23,11 @@ function button(p) {
 function icon(p) {
   const svg = document.createElementNS(SVG, "svg"),
     path = document.createElementNS(SVG, "path");
-  svg.setAttribute("class", "icon");
   svg.setAttribute("viewBox", "0 0 24 24");
   svg.setAttribute("aria-hidden", "true");
   svg.setAttribute(
     "style",
-    "fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round",
+    "flex:none;width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round",
   );
   path.setAttribute("d", p.icon);
   svg.append(path);
@@ -188,7 +187,7 @@ function show() {
       document.body.append(b);
     } else if (!b) {
       b = line(p);
-      const before = rail?.querySelector(':scope > button[aria-label="Settings"]');
+      const before = rail?.querySelector(":scope > button:last-of-type");
       if (before) before.before(b);
       else if (rail) rail.append(b);
       else {

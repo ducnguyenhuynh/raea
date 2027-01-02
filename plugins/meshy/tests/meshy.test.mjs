@@ -1,7 +1,7 @@
 // The Meshy plugin, whole: a portal of its own in front of something that answers as raea does, and a Meshy that charges
 // nobody. What's tried most is what would cost somebody: paying twice, and another site reaching in.
 //
-//   node --test plugins/
+//   node --test "plugins/**/*.test.mjs"
 import assert from "node:assert/strict";
 import {
   existsSync,
@@ -532,8 +532,11 @@ test("what's known of raea is still so", () => {
   const read = (f) => readFileSync(here(`../../../${f}`), "utf8"),
     main = read("ui/main.tsx");
   assert.match(main, /<nav class=\{\["rail"/, "menu.js looks for nav.rail");
-  assert.match(main, /name="Settings"/, "menu.js puts the plugins above Settings");
-  assert.match(main, /aria-label=\{l\.name\}/, "and knows it by its label");
+  assert.match(
+    main,
+    /<Line\n\s+name=\{uiText\("Settings"\)\}[^<]*\/>\n\s+<\/nav>/,
+    "menu.js puts the plugins above Settings, the last line there",
+  );
   assert.match(read("ui/index.html"), /<\/head>/, "serve.ts adds its line there");
   assert.match(read("sdk/mcp.ts"), /open\.json/, "raea.ts reads where raea is open");
   assert.match(

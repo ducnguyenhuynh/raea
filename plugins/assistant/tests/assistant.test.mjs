@@ -1,7 +1,7 @@
 // The assistant, whole: its panel's side of it, in front of something that answers as raea does, and a claude that's only
 // a stand-in. What's tried most is what it could do that nobody said it may.
 //
-//   node --test plugins/
+//   node --test "plugins/**/*.test.mjs"
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {
@@ -59,7 +59,7 @@ async function set() {
     writeFileSync(join(bin, name), `#!/bin/sh\n${does}\n`);
     chmodSync(join(bin, name), 0o755);
   }
-  await raea(join(dir, "raea-home"), root);
+  const beside = await raea(join(dir, "raea-home"), root);
   const env = {
       PATH: `${bin}${delimiter}${process.env.PATH}`,
       MESHY_API_KEY: "msy_secret",
@@ -69,6 +69,7 @@ async function set() {
       dir,
       root,
       bin,
+      raea: beside,
       ...(await open(dir, env)),
       again: async () => {
         is.p.kill();
@@ -169,6 +170,9 @@ test("it's given raea and the workspace's files, and nothing else of this comput
     assert.ok(args.includes(a), a);
   assert.equal(of("--tools"), "Read,Edit,Write,Glob,Grep,AskUserQuestion", "no shell and no web");
   assert.doesNotMatch(of("--allowedTools"), /Edit|Write|raea__run/, "those go by the gate");
+  // raea's own can't reach raea from behind the fence, so the page shows it instead
+  assert.match(of("--allowedTools"), /mcp__page__show/);
+  assert.equal(of("--disallowedTools"), "mcp__raea__show");
   assert.equal(of("--permission-mode"), "manual");
   assert.equal(of("--permission-prompt-tool"), "mcp__page__ask");
   assert.deepEqual([r.command, ...r.args].slice(-3), ["raea", "mcp", on.root]);
@@ -366,12 +370,34 @@ test("no other site gets in, and the gate opens for nobody but Claude", async ()
   assert.equal(on.started()[0].content[0].text, '[On their screen: the space vat-ly ("a   b")]');
 });
 
+test("it opens a project in raea's window, where raea is open on the same workspace", async () => {
+  const on = await set(),
+    shown = async (folder) => JSON.parse(last(await on.say(`show ${folder}`)).text);
+  assert.deepEqual(await shown("vat-ly/tap-1"), {
+    content: [{ type: "text", text: "It's showing vat-ly/tap-1." }],
+  });
+  const { method, body } = on.raea.asked.find((a) => a.url === "/api/show");
+  assert.deepEqual([method, body], ["POST", { at: "vat-ly/tap-1" }]);
+
+  on.raea.asked.length = 0;
+  const t = await on.say("say xin chào");
+  writeFileSync(
+    join(on.dir, "raea-home/open.json"),
+    JSON.stringify({ url: on.raea.url, root: on.dir }),
+  );
+  await on.ask("say", { talk: t.id, text: "show vat-ly" });
+  await until("it's over", () => t.items.length > 2 && t.going === false);
+  assert.equal(JSON.parse(last(t).text).isError, true, "it's open on something else");
+  assert.ok(!on.raea.asked.some((a) => a.url === "/api/show"));
+});
+
 test("raea is held in where it does what the assistant wants", {
   skip: process.platform !== "darwin",
 }, async () => {
   const on = await set(),
     out = join(on.dir, "secret");
   writeFileSync(out, "s");
+  writeFileSync(join(on.root, "jobs.db"), "raea's");
   mkdirSync(join(on.dir, "tmp"));
   const line = spawnSync(
       process.execPath,
@@ -379,8 +405,11 @@ test("raea is held in where it does what the assistant wants", {
         "--input-type=module",
         "-e",
         `const { fenced } = await import(${JSON.stringify(here("../fence.ts"))});
-         console.log(JSON.stringify(fenced(${JSON.stringify(on.root)}, ["/bin/sh", "-c", process.argv[1]])))`,
-        `echo a > "${on.root}/in"; echo b > "${on.dir}/out"; echo c > "${on.dir}/tmp/t"
+         console.log(JSON.stringify(fenced(${JSON.stringify(on.root)}, ["/bin/bash", "-c", process.argv[1]])))`,
+        `echo a > "${on.root}/vat-ly/in"; echo b > "${on.dir}/out"; echo c > "${on.dir}/tmp/t"
+         echo d > "${on.root}/jobs.db"; echo e > "${on.root}/jobs.db-wal"
+         for p in ${new URL(on.base).port} ${new URL(on.raea.url).port}; do
+           (: > /dev/tcp/127.0.0.1/$p) && echo "reached $p"; done
          read x < "${out}" && echo read; /usr/bin/true && echo ran; echo end`,
       ],
       {
@@ -395,8 +424,14 @@ test("raea is held in where it does what the assistant wants", {
     ),
     [command, ...args] = JSON.parse(line.stdout),
     { stdout } = spawnSync(command, args, { encoding: "utf8" });
-  assert.equal(stdout, "end\n", "it read nothing of theirs and started nothing");
-  assert.ok(existsSync(join(on.root, "in")) && existsSync(join(on.dir, "tmp/t")));
+  assert.equal(
+    stdout,
+    "end\n",
+    "it read nothing of theirs, started nothing, and reached neither the page that says yes nor raea",
+  );
+  assert.ok(existsSync(join(on.root, "vat-ly/in")) && existsSync(join(on.dir, "tmp/t")));
+  assert.equal(readFileSync(join(on.root, "jobs.db"), "utf8"), "raea's", "what raea does next");
+  assert.ok(!existsSync(join(on.root, "jobs.db-wal")));
   assert.ok(!existsSync(join(on.dir, "out")));
 });
 
@@ -451,12 +486,16 @@ test("what's known of raea is still so", () => {
   const list = own.slice(own.indexOf("COMMANDS:"), own.indexOf("WRITES"));
   for (const [, c] of list.matchAll(/^ {4}(\w+): /gm))
     if (!["render", "help"].includes(c)) assert.match(commands, new RegExp(`^  ${c}: \\[`, "m"), c);
-  for (const c of ["main", "on-main", "you", "float"])
-    assert.match(read("ui/app.css"), new RegExp(`^  --${c}:`, "m"), "menu.js draws with it");
+  const looks = read("library/css/base.css"),
+    drawn = ["menu.js", "assistant/page/page.css", "meshy/page/page.css"].map((f) =>
+      read(`plugins/${f}`),
+    );
+  for (const [, c] of drawn.join("\n").matchAll(/var\(--([\w-]+)/g))
+    assert.match(looks, new RegExp(`^  --${c}:`, "m"), `the plugins draw with --${c}`);
   assert.match(read("ui/main.tsx"), /location\.hash = `\/\$\{to\.map\(encodeURIComponent\)/);
   assert.match(
-    read("ui/player.tsx"),
-    /<video\n\s+ref=\{video\}/,
+    read("library/solid/player.tsx"),
+    /<video\n\s+ref=\{\(v\) => \{\n\s+video = v;/,
     "page.js reads the moment off it",
   );
 });

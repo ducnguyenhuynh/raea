@@ -9,6 +9,7 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { asked } from "../http.ts";
+import { show } from "../raea.ts";
 import { fenced } from "./fence.ts";
 import { does, leave } from "./leave.ts";
 import {
@@ -129,7 +130,8 @@ function go(t: Talk, said: Me[], port: number, forgotten = "") {
         // nothing of this computer's own settings, and its hands on files stay in the workspace
         ...["--restricted", "--strict-mcp-config", "--disable-slash-commands"],
         ...["--tools", "Read,Edit,Write,Glob,Grep,AskUserQuestion"],
-        ...["--allowedTools", "Read,Glob,Grep,mcp__raea__where,mcp__raea__look,mcp__raea__show"],
+        ...["--allowedTools", "Read,Glob,Grep,mcp__raea__where,mcp__raea__look,mcp__page__show"],
+        ...["--disallowedTools", "mcp__raea__show"], // the fence keeps it from raea's window
         ...["--permission-mode", "manual", "--permission-prompt-tool", "mcp__page__ask"],
         ...["--mcp-config", JSON.stringify({ mcpServers: servers })],
         ...["--append-system-prompt", readFileSync(TOLD, "utf8")],
@@ -312,7 +314,13 @@ async function may(g: Turn, tool: string, input: any): Promise<object> {
       : `The person didn't say yes. They said: ${said}`,
   );
 }
-/** Where Claude asks: one tool, of an MCP server that's only this. */
+/** Opens what it was working on in raea's window. */
+const shows = (g: Turn, folder: string) =>
+  show(g.talk.root, folder).then(
+    () => ({ content: [{ type: "text", text: `It's showing ${folder}.` }] }),
+    (e) => ({ isError: true, content: [{ type: "text", text: e.message }] }),
+  );
+/** Where Claude asks, and has raea's window show something: an MCP server that's only this. */
 export async function gate(req: IncomingMessage, res: ServerResponse, token: string) {
   const g = [...going.values()].find((g) => g.gate === token);
   if (!g) return void res.writeHead(404).end();
@@ -339,6 +347,21 @@ export async function gate(req: IncomingMessage, res: ServerResponse, token: str
             description: "Asks the person",
             inputSchema: { type: "object", additionalProperties: true },
           },
+          {
+            name: "show",
+            description:
+              "Opens a space or a project in raea's own window, for the person you're working with to see.",
+            inputSchema: {
+              type: "object",
+              properties: {
+                folder: {
+                  type: "string",
+                  description: "Its folder in the workspace: space, or space/project",
+                },
+              },
+              required: ["folder"],
+            },
+          },
         ],
       },
     });
@@ -347,8 +370,13 @@ export async function gate(req: IncomingMessage, res: ServerResponse, token: str
   res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store" });
   res.flushHeaders();
   const still = setInterval(() => res.write(": still asking\n\n"), 15_000),
-    { tool_name, input } = m.params?.arguments ?? {},
-    text = JSON.stringify(await may(g, `${tool_name}`, input));
+    { tool_name, input, folder } = m.params?.arguments ?? {},
+    result =
+      m.params?.name === "show"
+        ? await shows(g, `${folder}`)
+        : {
+            content: [{ type: "text", text: JSON.stringify(await may(g, `${tool_name}`, input)) }],
+          };
   clearInterval(still);
-  res.end(`event: message\ndata: ${is({ result: { content: [{ type: "text", text }] } })}\n\n`);
+  res.end(`event: message\ndata: ${is({ result })}\n\n`);
 }

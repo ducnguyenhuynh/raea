@@ -47,7 +47,7 @@ const last = (a: unknown) => basename(`${a ?? ""}`) || "dự án",
     Edit: (i) => `Sửa ${last(i.file_path)}`,
     mcp__raea__where: () => "Xem có những dự án nào",
     mcp__raea__look: (i) => `Xem hình ở ${i.at || "0:00"} của ${last(i.file ?? "scene.tsx")}`,
-    mcp__raea__show: (i) => `Mở ${last(i.folder)} cho bạn xem`,
+    mcp__page__show: (i) => `Mở ${last(i.folder)} cho bạn xem`,
   },
   own = (of: object, k: string) => Object.hasOwn(of, k);
 
